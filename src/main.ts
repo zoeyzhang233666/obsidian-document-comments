@@ -32,7 +32,6 @@ import { tableHighlightPlugin } from "./editor/table-highlights";
 import { anchorDamage, computeRepairAnchors } from "./editor/anchor-repair";
 import { applyCommentEdit, editorViewForFile } from "./editor/routing";
 import {
-	authorColorCss,
 	canonicalAuthorKey,
 	ensureAuthorColor,
 	ensureAuthorColors,
@@ -42,11 +41,11 @@ import {
 	parseHexColor,
 	readAuthorColor,
 	type AuthorColorAssignment,
+	type HexColor,
 	type ResolvedAuthorColor,
 } from "./author-colors";
 import { createAuthorIndex, type AuthorIndex, type AuthorIndexState } from "./author-index";
 import { loadSettingsData, saveSettingsData } from "./settings-storage";
-import { isHtmlElement } from "./util/dom";
 
 type AuthorColorStateSnapshot = {
 	assignment: AuthorColorAssignment | undefined;
@@ -95,7 +94,7 @@ export default class DocCommentsPlugin extends Plugin {
 					),
 				author: () => this.authorName(),
 				colorForAuthor: (author) => this.colorForAuthor(author),
-				highlightColorForAuthor: (author) => this.highlightColorForAuthor(author),
+				highlightColorForAuthor: (author, cycleColor) => this.highlightColorForAuthor(author, cycleColor),
 				showComments: () => this.settings.showComments,
 				showResolved: () => this.settings.showResolved,
 				showHighlights: () => this.settings.showHighlights,
@@ -122,7 +121,7 @@ export default class DocCommentsPlugin extends Plugin {
 			app: this.app,
 			getAuthor: () => this.authorName(),
 			colorForAuthor: (author) => this.colorForAuthor(author),
-			highlightColorForAuthor: (author) => this.highlightColorForAuthor(author),
+			highlightColorForAuthor: (author, cycleColor) => this.highlightColorForAuthor(author, cycleColor),
 			showComments: () => this.settings.showComments,
 			showResolved: () => this.settings.showResolved,
 			showHighlights: () => this.settings.showHighlights,
@@ -143,11 +142,12 @@ export default class DocCommentsPlugin extends Plugin {
 			app: this.app,
 			getAuthor: () => this.authorName(),
 			colorForAuthor: (author) => this.colorForAuthor(author),
+			highlightColorForAuthor: readingDeps.highlightColorForAuthor,
 		};
 		this.registerView(COMMENTS_VIEW_TYPE, (leaf) => new CommentsSidebarView(leaf, sidebarDeps));
 
 		this.registerMarkdownPostProcessor((el, ctx) => {
-			highlightPostProcessor(el, ctx, (author) => this.highlightColorForAuthor(author), this.authorName());
+			highlightPostProcessor(el, ctx, readingDeps.highlightColorForAuthor, this.authorName());
 			this.scheduleReadingRefresh();
 		});
 		// layout-change / active-leaf-change fire for every way the panel shows or
@@ -502,20 +502,6 @@ export default class DocCommentsPlugin extends Plugin {
 	refreshEditors(): void {
 		this.app.workspace.getLeavesOfType("markdown").forEach((leaf: WorkspaceLeaf) => {
 			editorViewFromLeaf(leaf)?.dispatch({ effects: refreshCommentColors.of(null) });
-			const readingView = leaf.view.containerEl.querySelector(".markdown-reading-view");
-			if (!isHtmlElement(readingView)) return;
-			const draftColor = authorColorCss(this.highlightColorForAuthor(this.authorName()));
-			readingView.style.setProperty("--dc-highlight-color", draftColor);
-			readingView.style.setProperty("--dc-draft-highlight-color", draftColor);
-			readingView.querySelectorAll<HTMLElement>(".doc-comment-span[data-dc-author]").forEach((span) => {
-				const author = span.dataset.dcAuthor;
-				if (author) {
-					span.style.setProperty(
-						"--dc-highlight-color",
-						authorColorCss(this.highlightColorForAuthor(author)),
-					);
-				}
-			});
 		});
 		this.scheduleReadingRefresh();
 		this.sidebarView()?.requestRefresh();
@@ -639,7 +625,8 @@ export default class DocCommentsPlugin extends Plugin {
 		);
 	}
 
-	highlightColorForAuthor(author: string): ResolvedAuthorColor {
+	highlightColorForAuthor(author: string, cycleColor?: HexColor): ResolvedAuthorColor {
+		if (!this.settings.authorColorsEnabled && this.settings.cycleHighlightColors && cycleColor) return cycleColor;
 		return effectiveHighlightColor(this.colorForAuthor(author), this.settings.authorColorsEnabled);
 	}
 

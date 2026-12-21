@@ -6,12 +6,8 @@ import { commentPreview } from "../format/preview";
 import { MARKER_GUARD, footnoteRanges, isStructuralLine, leadingMarkup } from "../format/line-start";
 import { sourceLines, sourceTables, unescapedPipes } from "../format/table";
 import { spanSelector } from "../util/css";
-import {
-	authorColorCss,
-	creatorForComment,
-	type AuthorColorResolver,
-	type ResolvedAuthorColor,
-} from "../author-colors";
+import { authorColorCss, creatorForComment, type HexColor, type ResolvedAuthorColor } from "../author-colors";
+import { cycleColorsFor, type HighlightColorResolver } from "../comment-colors";
 
 export type SectionRange = {
 	el: HTMLElement;
@@ -89,7 +85,7 @@ const commentsFor = (text: string): ParsedComment[] => {
 export const highlightPostProcessor = (
 	el: HTMLElement,
 	ctx: MarkdownPostProcessorContext,
-	colorForAuthor?: AuthorColorResolver,
+	colorForAuthor?: HighlightColorResolver,
 	currentAuthor = "me",
 ): void => {
 	const info = ctx.getSectionInfo(el);
@@ -101,15 +97,18 @@ export const highlightPostProcessor = (
 
 	const comments = commentsFor(text);
 	if (comments.length === 0) return;
+	const cycleColors = cycleColorsFor(text, comments);
 
 	for (const c of comments) {
 		const author = creatorForComment(c) ?? currentAuthor;
+		const cycleColor = cycleColors.get(c.id);
 		const attrs: HighlightAttrs = {
 			id: c.id,
 			resolved: c.status === "resolved",
 			title: commentPreview(c),
 			author,
-			color: colorForAuthor?.(author),
+			color: colorForAuthor?.(author, cycleColor),
+			cycleColor,
 		};
 		blocks.forEach((block) => highlightIn(block, text, c, attrs));
 	}
@@ -227,6 +226,7 @@ type HighlightAttrs = {
 	title: string | null;
 	author: string;
 	color: ResolvedAuthorColor | undefined;
+	cycleColor?: HexColor;
 };
 
 type Visible = {
@@ -519,12 +519,16 @@ const betweenBlocks = (node: Text): boolean => {
 	);
 };
 
+// Embedded highlights keep the color slot of their own note when settings change.
+const embeddedCycleColors = new WeakMap<HTMLElement, HexColor>();
+
 const highlightSpan = (root: HTMLElement, attrs: HighlightAttrs): HTMLElement => {
 	const span = root.createSpan({ cls: attrs.resolved ? "doc-comment-span is-resolved" : "doc-comment-span" });
 	span.detach();
 	span.setAttribute("data-cid", attrs.id);
 	span.setAttribute("data-dc-author", attrs.author);
 	if (attrs.color !== undefined) span.style.setProperty("--dc-highlight-color", authorColorCss(attrs.color));
+	if (attrs.cycleColor) embeddedCycleColors.set(span, attrs.cycleColor);
 	if (attrs.title) span.setAttribute("title", attrs.title);
 	return span;
 };
@@ -537,20 +541,43 @@ const highlightSpan = (root: HTMLElement, attrs: HighlightAttrs): HTMLElement =>
  * unwrapped, and the rest pick up their comment's status and preview. An embed's
  * highlights belong to another note and are left alone.
  */
-export const syncHighlights = (root: HTMLElement, doc: string): void => {
+export const syncHighlights = (
+	root: HTMLElement,
+	doc: string,
+	colorForAuthor?: HighlightColorResolver,
+	currentAuthor = "me",
+): void => {
+	const parsed = commentsFor(doc);
+	const cycleColors = cycleColorsFor(doc, parsed);
 	const comments = new Map(
-		parseComments(doc)
-			.filter((c) => (isCodeComment(c) ? !!resolveCodeAnchor(doc, c) : !!anchorRange(c)))
-			.map((c) => [c.id, c]),
+		parsed.filter((c) => (isCodeComment(c) ? !!resolveCodeAnchor(doc, c) : !!anchorRange(c))).map((c) => [c.id, c]),
 	);
 	root.querySelectorAll<HTMLElement>(".doc-comment-span[data-cid]").forEach((span) => {
-		if (span.closest(".markdown-embed, .internal-embed")) return;
+		if (span.closest(".markdown-embed, .internal-embed")) {
+			const author = span.dataset.dcAuthor;
+			if (author && colorForAuthor) {
+				span.style.setProperty(
+					"--dc-highlight-color",
+					authorColorCss(colorForAuthor(author, embeddedCycleColors.get(span))),
+				);
+			}
+			return;
+		}
+		if (span.classList.contains("dc-draft")) return;
 		const comment = comments.get(span.dataset.cid ?? "");
 		if (!comment) {
 			span.replaceWith(...Array.from(span.childNodes));
 			return;
 		}
 		span.classList.toggle("is-resolved", comment.status === "resolved");
+		if (colorForAuthor) {
+			const author = creatorForComment(comment) ?? currentAuthor;
+			span.dataset.dcAuthor = author;
+			span.style.setProperty(
+				"--dc-highlight-color",
+				authorColorCss(colorForAuthor(author, cycleColors.get(comment.id))),
+			);
+		}
 		const title = commentPreview(comment);
 		if (title) span.setAttribute("title", title);
 		else span.removeAttribute("title");

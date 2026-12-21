@@ -1,6 +1,6 @@
 import { App, Component, Keymap, MarkdownRenderer, Menu, setIcon } from "obsidian";
 import type { Result } from "better-result";
-import type { AuthorColorResolver } from "../author-colors";
+import type { AuthorColorResolver, ResolvedAuthorColor } from "../author-colors";
 import type { AnchorDamage } from "../editor/anchor-repair";
 import { ParsedComment, ReactionTarget } from "../format/types";
 import { isImeComposing } from "../util/dom";
@@ -173,6 +173,11 @@ export class Card {
 
 	setActive(active: boolean): void {
 		this.el.toggleClass("is-active", active);
+	}
+
+	setHighlightColor(color: ResolvedAuthorColor): void {
+		if (color) this.el.style.setProperty("--dc-card-color", color);
+		else this.el.style.removeProperty("--dc-card-color");
 	}
 
 	/** Follow the setting. Cheap enough to call on every reconcile, and like

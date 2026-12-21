@@ -15,12 +15,14 @@ import { anchorRange, parseComments } from "../format/parse";
 import { isCodeComment, resolveCodeAnchor } from "../format/code-anchor";
 import { commentPreview } from "../format/preview";
 import { isQuoteLine, lineAround } from "../format/line-start";
-import { authorColorCss, creatorForComment } from "../author-colors";
+import { authorColorCss, creatorForComment, type ResolvedAuthorColor } from "../author-colors";
+import { cycleColorsFor } from "../comment-colors";
 import { commentConfig } from "./config";
 import { clipboardText, keepCommentsWhole, withGuard } from "./user-edits";
 
 export type CommentFieldValue = {
 	comments: ParsedComment[];
+	highlightColors: ReadonlyMap<string, ResolvedAuthorColor>;
 	decorations: DecorationSet;
 	/** Hidden marker/body ranges, exposed as atomic so the caret skips over them. */
 	atomic: RangeSet<Decoration>;
@@ -190,6 +192,8 @@ const compute = (state: EditorState): CommentFieldValue => {
 	const text = state.doc.toString();
 	const comments = parseComments(text);
 	const config = state.facet(commentConfig);
+	const cycleColors = cycleColorsFor(text, comments);
+	const highlightColors = new Map<string, ResolvedAuthorColor>();
 
 	const decoRanges: Range<Decoration>[] = [];
 	const hideRanges: Range<Decoration>[] = [];
@@ -327,7 +331,8 @@ const compute = (state: EditorState): CommentFieldValue => {
 			// the underlying text is hidden, so the highlight can't render there.
 			const cls = c.status === "resolved" ? "doc-comment-span is-resolved" : "doc-comment-span";
 			const author = creatorForComment(c) ?? config.author();
-			const color = (config.highlightColorForAuthor ?? config.colorForAuthor)(author);
+			const color = (config.highlightColorForAuthor ?? config.colorForAuthor)(author, cycleColors.get(c.id));
+			highlightColors.set(c.id, color);
 			const attributes: Record<string, string> = {
 				"data-cid": c.id,
 				"data-dc-author": author,
@@ -346,6 +351,7 @@ const compute = (state: EditorState): CommentFieldValue => {
 	// editor's span builder when such a note was opened.
 	return {
 		comments,
+		highlightColors,
 		decorations: Decoration.set(decoRanges, true),
 		atomic: RangeSet.of(hideRanges, true),
 	};

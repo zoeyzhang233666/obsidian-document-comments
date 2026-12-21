@@ -183,17 +183,20 @@ class MarginView implements PluginValue {
 		}
 
 		const cardView = this.cardView();
+		const colors = this.view.state.field(commentField, false)?.highlightColors;
 		const damage = comments.length > 0 ? this.anchorDamage() : new Map<string, AnchorDamage>();
 		for (const c of comments) {
 			const existing = this.cards.get(c.id);
 			if (!existing) {
 				const card = new Card(c, this.cb, cardView);
+				card.setHighlightColor(colors?.get(c.id) ?? null);
 				this.cards.set(c.id, card);
 				this.container.appendChild(card.el);
 				card.setAnchorDamage(damage.get(c.id) ?? null);
 			} else {
 				if (existing.signature !== cardSignature(c)) existing.update(c);
 				existing.refreshAuthorColors();
+				existing.setHighlightColor(colors?.get(c.id) ?? null);
 				existing.refreshExpanded();
 				existing.setAnchorDamage(damage.get(c.id) ?? null);
 			}

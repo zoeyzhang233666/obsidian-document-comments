@@ -6,6 +6,7 @@ import { TFile, WorkspaceLeaf } from "obsidian";
 import DocCommentsPlugin from "../src/main";
 import { commentConfig } from "../src/editor/config";
 import { marginPlugin } from "../src/editor/margin";
+import { COMMENT_COLOR_PALETTE } from "../src/comment-colors";
 import { CommentsSidebarView, type SidebarDeps } from "../src/ui/sidebar";
 import { installObsidianDom } from "./obsidian-dom";
 
@@ -15,6 +16,9 @@ vi.mock("../src/ui/card", () => ({
 		signature = "";
 		update(): void {}
 		refreshAuthorColors(): void {}
+		setHighlightColor(color: string | null): void {
+			this.el.style.setProperty("--dc-card-color", color ?? "");
+		}
 		destroy(): void {}
 	},
 }));
@@ -62,7 +66,11 @@ describe("clicking a highlight in Live Preview", () => {
 describe("the sidebar bringing up a clicked comment", () => {
 	const openSidebar = async (): Promise<CommentsSidebarView> => {
 		const file = new TFile("note.md");
-		const view = new CommentsSidebarView(new WorkspaceLeaf(), {} as SidebarDeps);
+		const deps: Partial<SidebarDeps> = {
+			getAuthor: () => "me",
+			highlightColorForAuthor: (_author, cycleColor) => cycleColor ?? null,
+		};
+		const view = new CommentsSidebarView(new WorkspaceLeaf(), deps as SidebarDeps);
 		Object.defineProperty(view, "app", {
 			value: {
 				workspace: {
@@ -99,6 +107,9 @@ describe("the sidebar bringing up a clicked comment", () => {
 
 		expect(activeTab(view)).toBe("All");
 		expect(flashing(view)).toBe(1);
+		expect(
+			(view.contentEl.querySelector(".dc-flash") as HTMLElement).style.getPropertyValue("--dc-card-color"),
+		).toBe(COMMENT_COLOR_PALETTE[1]);
 	});
 
 	// An embed shows another note's highlights, and an empty highlight has no card.

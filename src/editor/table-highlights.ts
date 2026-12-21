@@ -11,7 +11,7 @@ import {
 	tableColumnAt,
 } from "../format/table";
 import { commentConfig, highlightsShown, type CommentConfig } from "./config";
-import { getComments } from "./state";
+import { commentField, getComments } from "./state";
 import { authorColorCss, creatorForComment, type ResolvedAuthorColor } from "../author-colors";
 
 /** A rendered table cell, addressed the way the widget's DOM is laid out. */
@@ -219,6 +219,7 @@ class TableHighlights {
 		}
 
 		const doc = this.view.state.doc.toString();
+		const colors = this.view.state.field(commentField, false)?.highlightColors;
 		const comments = getComments(this.view.state).filter(
 			(comment) => cfg.showResolved() || comment.status !== "resolved",
 		);
@@ -246,7 +247,7 @@ class TableHighlights {
 			if (generation !== this.generation) return;
 			if (!match) continue;
 			nextMatch.set(content, match.next);
-			const color = (cfg.highlightColorForAuthor ?? cfg.colorForAuthor)(target.author ?? cfg.author());
+			const color = colors?.get(target.id) ?? null;
 			const active = target.id === this.activeId;
 			const name = tableHighlightName(color, target.resolved, active);
 			const entry = ranges.get(name) ?? { color, resolved: target.resolved, active, ranges: [] };

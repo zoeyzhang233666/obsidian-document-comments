@@ -189,12 +189,15 @@ body {
 
 /* ── Card ──────────────────────────────────────────────────────────────── */
 .doc-comment-card {
+	--dc-card-tint: 8%;
 	position: absolute;
 	left: var(--dc-card-pad);
 	right: var(--dc-card-pad);
 	box-sizing: border-box;
 	padding: 10px 12px;
 	background-color: var(--background-primary);
+	background-color: color-mix(in srgb, var(--dc-card-color, var(--background-primary)) var(--dc-card-tint),
+		var(--background-primary));
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m, 8px);
 	box-shadow: var(--shadow-s);
@@ -206,6 +209,9 @@ body {
 	   makes them lag/swim behind the scroll (and restacks snap instantly, which is
 	   fine). Keep transitions for hover transform + shadow only. */
 	transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.theme-dark .doc-comment-card {
+	--dc-card-tint: 12%;
 }
 .doc-comment-card:hover,
 .doc-comment-card.is-active,
@@ -301,6 +307,12 @@ body {
 .dc-entry__text {
 	overflow-wrap: anywhere;
 	color: var(--text-normal);
+}
+.doc-comment-card .dc-entry__text,
+.doc-comment-card .dc-field__input {
+	font-family: var(--font-text);
+	font-size: var(--font-text-size);
+	line-height: 1.65;
 }
 /* Obsidian turns text selection off for its whole UI and back on only for note
    content, so comment text has to opt back in before anyone can copy it. Only an
@@ -471,7 +483,9 @@ body {
 	border-color: var(--interactive-accent);
 }
 .dc-field--edit {
-	margin-top: 4px;
+	/* Keep the input's text column aligned with the saved comment. */
+	margin: 0 -11px;
+	padding-block: 0 6px;
 }
 .is-draft .dc-field {
 	margin-top: 0;

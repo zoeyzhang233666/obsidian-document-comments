@@ -1,7 +1,8 @@
 import { App, Debouncer, ItemView, MarkdownView, Notice, TFile, WorkspaceLeaf, debounce } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import { Result } from "better-result";
-import type { AuthorColorResolver } from "../author-colors";
+import { creatorForComment, type AuthorColorResolver, type ResolvedAuthorColor } from "../author-colors";
+import { cycleColorsFor, type HighlightColorResolver } from "../comment-colors";
 import { ParsedComment } from "../format/types";
 import { anchorRange, hasCommentCard, parseComments } from "../format/parse";
 import { Card, CardCallbacks } from "./card";
@@ -26,6 +27,7 @@ export type SidebarDeps = {
 	app: App;
 	getAuthor: () => string;
 	colorForAuthor: AuthorColorResolver;
+	highlightColorForAuthor?: HighlightColorResolver;
 };
 
 /** Panel-local status filter — independent of the document's resolved setting. */
@@ -205,14 +207,23 @@ export class CommentsSidebarView extends ItemView {
 			return [];
 		}
 
-		const all = parseComments(data).filter(hasCommentCard);
+		const parsed = parseComments(data);
+		const cycleColors = cycleColorsFor(data, parsed);
+		const all = parsed.filter(hasCommentCard);
 		const open = all.filter((c) => c.status !== "resolved");
 		const resolved = all.filter((c) => c.status === "resolved");
 		const shown = this.filter === "open" ? open : this.filter === "resolved" ? resolved : all;
 
 		this.titleEl.setText(file.basename);
 		this.paintTabs({ open: open.length, resolved: resolved.length, all: all.length });
-		this.renderComments(shown);
+		this.renderComments(shown, (c) =>
+			anchorRange(c)
+				? (this.deps.highlightColorForAuthor?.(
+						creatorForComment(c) ?? this.deps.getAuthor(),
+						cycleColors.get(c.id),
+					) ?? null)
+				: null,
+		);
 		this.setEmpty(this.emptyMessage(all.length, shown.length));
 		return all;
 	}
@@ -234,7 +245,10 @@ export class CommentsSidebarView extends ItemView {
 		}
 	}
 
-	private renderComments(comments: ParsedComment[]): void {
+	private renderComments(
+		comments: ParsedComment[],
+		colorFor: (comment: ParsedComment) => ResolvedAuthorColor = () => null,
+	): void {
 		const present = new Set(comments.map((c) => c.id));
 		for (const [id, card] of this.cards) {
 			if (!present.has(id)) {
@@ -253,11 +267,13 @@ export class CommentsSidebarView extends ItemView {
 			const existing = this.cards.get(c.id);
 			if (!existing) {
 				const card = new Card(c, this.cb, cardView);
+				card.setHighlightColor(colorFor(c));
 				this.cards.set(c.id, card);
 				desired.push(card.el);
 			} else {
 				if (existing.signature !== cardSignature(c)) existing.update(c);
 				existing.refreshAuthorColors();
+				existing.setHighlightColor(colorFor(c));
 				desired.push(existing.el);
 			}
 		}

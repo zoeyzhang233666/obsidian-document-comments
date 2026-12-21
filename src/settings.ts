@@ -17,6 +17,14 @@ const OPEN_SIDEBAR_CHOICES = {
 
 export type OpenSidebarMode = keyof typeof OPEN_SIDEBAR_CHOICES;
 
+const HIGHLIGHT_MODE_CHOICES = {
+	cycle: "Cycle by comment",
+	yellow: "Original yellow",
+	author: "By author",
+} as const;
+
+type HighlightMode = keyof typeof HIGHLIGHT_MODE_CHOICES;
+
 export type DocCommentsSettings = {
 	/** Author handle attached to comments you create. Empty falls back to "me". */
 	author: string;
@@ -40,6 +48,8 @@ export type DocCommentsSettings = {
 	allowEmptyComments: boolean;
 	/** Apply stored per-author colors to highlights and author names. */
 	authorColorsEnabled: boolean;
+	/** Cycle by document order when author colors are off. */
+	cycleHighlightColors: boolean;
 	/** Local, persistent colors keyed by the canonical original highlight creator. */
 	authorColors: AuthorColorAssignments;
 	/** Authors whose generated mapping was explicitly deleted. */
@@ -56,11 +66,13 @@ export const DEFAULT_SETTINGS: DocCommentsSettings = {
 	expandCards: false,
 	allowEmptyComments: false,
 	authorColorsEnabled: false,
+	cycleHighlightColors: true,
 	authorColors: {},
 	excludedAuthorColors: [],
 };
 
 type DocCommentsSettingKey = Exclude<keyof DocCommentsSettings, "authorColors" | "excludedAuthorColors">;
+type ControlKey = Exclude<DocCommentsSettingKey, "cycleHighlightColors"> | "highlightMode";
 
 type TextControl = { type: "text"; placeholder: string };
 type ToggleControl = { type: "toggle" };
@@ -71,7 +83,7 @@ type DropdownControl = { type: "dropdown"; options: Record<string, string> };
  *  `display()` fallback (older Obsidian) render from this, so their labels and
  *  defaults can't drift apart. */
 const SETTING_META: ReadonlyArray<{
-	key: DocCommentsSettingKey;
+	key: ControlKey;
 	name: string;
 	desc: string;
 	aliases: string[];
@@ -134,15 +146,26 @@ const SETTING_META: ReadonlyArray<{
 		control: { type: "toggle" },
 	},
 	{
-		key: "authorColorsEnabled",
-		name: "Use author colors",
-		desc: "Color highlights and author names by person. Turning this off restores yellow highlights and keeps every saved assignment.",
-		aliases: ["highlight colors", "people colors", "disable colors"],
-		control: { type: "toggle" },
+		key: "highlightMode",
+		name: "Highlight color mode",
+		desc: "Cycle through six colors in document order, use the original yellow, or color by author.",
+		aliases: ["alternate colors", "people colors", "highlight color mode"],
+		control: { type: "dropdown", options: HIGHLIGHT_MODE_CHOICES },
 	},
 ];
 
+const highlightMode = (settings: DocCommentsSettings): HighlightMode =>
+	settings.authorColorsEnabled ? "author" : settings.cycleHighlightColors ? "cycle" : "yellow";
+
 const controlFor = ({ key, control }: (typeof SETTING_META)[number]): SettingControl<string> => {
+	if (key === "highlightMode") {
+		return {
+			type: "dropdown",
+			key,
+			defaultValue: highlightMode(DEFAULT_SETTINGS),
+			options: HIGHLIGHT_MODE_CHOICES,
+		};
+	}
 	if (control.type === "text") {
 		return { type: "text", key, defaultValue: DEFAULT_SETTINGS[key] as string, placeholder: control.placeholder };
 	}
@@ -174,7 +197,12 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
-		await this.applySetting(key as DocCommentsSettingKey, value);
+		await this.applySetting(key as ControlKey, value);
+	}
+
+	getControlValue(key: string): unknown {
+		if (key === "highlightMode") return highlightMode(this.plugin.settings);
+		return this.plugin.settings[key as DocCommentsSettingKey];
 	}
 
 	display(): void {
@@ -191,7 +219,7 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 				setting.addText((text) =>
 					text
 						.setPlaceholder(placeholder)
-						.setValue(String(this.plugin.settings[meta.key]))
+						.setValue(String(this.getControlValue(meta.key)))
 						.onChange((value) => void this.applySetting(meta.key, value)),
 				);
 			} else if (meta.control.type === "dropdown") {
@@ -199,13 +227,13 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 				setting.addDropdown((dropdown) =>
 					dropdown
 						.addOptions(options)
-						.setValue(String(this.plugin.settings[meta.key]))
+						.setValue(String(this.getControlValue(meta.key)))
 						.onChange((value) => void this.applySetting(meta.key, value)),
 				);
 			} else {
 				setting.addToggle((toggle) =>
 					toggle
-						.setValue(Boolean(this.plugin.settings[meta.key]))
+						.setValue(Boolean(this.getControlValue(meta.key)))
 						.onChange((value) => void this.applySetting(meta.key, value)),
 				);
 			}
@@ -347,7 +375,7 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 		};
 	}
 
-	private assignSetting(key: DocCommentsSettingKey, value: unknown): void {
+	private assignSetting(key: ControlKey, value: unknown): void {
 		if (key === "author") this.plugin.settings.author = String(value);
 		else if (key === "showComments") this.plugin.settings.showComments = Boolean(value);
 		else if (key === "showResolved") this.plugin.settings.showResolved = Boolean(value);
@@ -361,12 +389,20 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 
 	/** Persist one setting and run its side effects (editor refresh, ribbon sync).
 	 *  Shared by both the declarative and imperative settings paths. */
-	private async applySetting(key: DocCommentsSettingKey, value: unknown): Promise<void> {
-		const previous = this.plugin.settings[key];
-		this.assignSetting(key, value);
+	private async applySetting(key: ControlKey, value: unknown): Promise<void> {
+		const previous = this.getControlValue(key);
+		const { authorColorsEnabled, cycleHighlightColors } = this.plugin.settings;
+		if (key === "highlightMode") {
+			if (value !== "cycle" && value !== "yellow" && value !== "author") return;
+			this.plugin.settings.authorColorsEnabled = value === "author";
+			this.plugin.settings.cycleHighlightColors = value === "cycle";
+		} else this.assignSetting(key, value);
 		const saved = await this.plugin.saveSettings();
 		if (saved.isErr()) {
-			this.assignSetting(key, previous);
+			if (key === "highlightMode") {
+				this.plugin.settings.authorColorsEnabled = authorColorsEnabled;
+				this.plugin.settings.cycleHighlightColors = cycleHighlightColors;
+			} else this.assignSetting(key, previous);
 			this.refresh();
 			return;
 		}
@@ -375,7 +411,7 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 		if (key === "author") this.plugin.scheduleCurrentAuthorColor();
 		this.plugin.refreshEditors();
 		if (key === "showComments") this.plugin.updateRibbon();
-		if (key === "authorColorsEnabled" && previous === false && this.plugin.settings.authorColorsEnabled) {
+		if (!authorColorsEnabled && this.plugin.settings.authorColorsEnabled) {
 			await this.plugin.scanAuthorsIfEnabled();
 		}
 		this.refresh();

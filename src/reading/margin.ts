@@ -22,14 +22,20 @@ import { stackTops } from "../ui/stack";
 import { CARD_GAP, FLASH_MS } from "../ui/constants";
 import { buildDraftComposer } from "../ui/draft-composer";
 import { EmptySubmitAction } from "../ui/draft-behavior";
-import { authorColorCss, type AuthorColorResolver } from "../author-colors";
+import {
+	authorColorCss,
+	creatorForComment,
+	type AuthorColorResolver,
+	type ResolvedAuthorColor,
+} from "../author-colors";
+import { cycleColorsFor, type HighlightColorResolver } from "../comment-colors";
 import { isHtmlElement } from "../util/dom";
 
 export type ReadingDeps = {
 	app: App;
 	getAuthor: () => string;
 	colorForAuthor: AuthorColorResolver;
-	highlightColorForAuthor: AuthorColorResolver;
+	highlightColorForAuthor: HighlightColorResolver;
 	showComments: () => boolean;
 	showResolved: () => boolean;
 	showHighlights: () => boolean;
@@ -124,7 +130,10 @@ class ReadingMargin {
 		this.comments = this.deps.showComments() && !this.deps.sidebarOpen() ? all : [];
 		// Reading view is where a broken line shows, so its cards offer the repair too.
 		this.damage = this.comments.length > 0 ? anchorDamage(data, parsed) : new Map<string, AnchorDamage>();
-		this.reconcileCards();
+		const cycleColors = cycleColorsFor(data, parsed);
+		this.reconcileCards((c) =>
+			this.deps.highlightColorForAuthor(creatorForComment(c) ?? this.deps.getAuthor(), cycleColors.get(c.id)),
+		);
 		this.position();
 	}
 
@@ -145,7 +154,7 @@ class ReadingMargin {
 		return result.map(() => undefined);
 	}
 
-	private reconcileCards(): void {
+	private reconcileCards(colorFor: (comment: ParsedComment) => ResolvedAuthorColor): void {
 		const present = new Set(this.comments.map((c) => c.id));
 		for (const [id, card] of this.cards) {
 			if (!present.has(id)) {
@@ -166,12 +175,14 @@ class ReadingMargin {
 			const existing = this.cards.get(c.id);
 			if (!existing) {
 				const card = new Card(c, this.cb, cardView);
+				card.setHighlightColor(colorFor(c));
 				this.cards.set(c.id, card);
 				this.container.appendChild(card.el);
 				card.setAnchorDamage(this.damage.get(c.id) ?? null);
 			} else {
 				if (existing.signature !== cardSignature(c)) existing.update(c);
 				existing.refreshAuthorColors();
+				existing.setHighlightColor(colorFor(c));
 				existing.refreshExpanded();
 				existing.setAnchorDamage(this.damage.get(c.id) ?? null);
 			}
@@ -458,7 +469,7 @@ export class ReadingMarginManager {
 			// Against the text this pane shows, not the file: an editing pane on the same
 			// note is ahead of the file until it saves, and this pane shows its text.
 			const shown = view.getViewData();
-			if (shown) syncHighlights(rv, shown);
+			if (shown) syncHighlights(rv, shown, this.deps.highlightColorForAuthor, this.deps.getAuthor());
 			if (mobile) {
 				// Mobile: no floating cards or reserved column. Just keep the in-text
 				// highlights' visibility in sync with the toggles (no `dc-has`, so the

@@ -17,6 +17,7 @@ import {
 } from "../src/reading/highlight";
 import { anchorRange, parseComments } from "../src/format/parse";
 import { applyChanges, computeAddComment } from "../src/editor/edits";
+import { COMMENT_COLOR_PALETTE, type HighlightColorResolver } from "../src/comment-colors";
 
 Node.prototype.createSpan ??= function (o?: string | { cls?: string; text?: string; attr?: Record<string, string> }) {
 	const el = document.createElement("span");
@@ -548,6 +549,30 @@ describe("visibleText", () => {
 // Obsidian keeps a rendered block whose own source didn't change, so its highlight
 // can outlive a change made elsewhere in the note.
 describe("syncHighlights", () => {
+	test("shares a color across rendered sections and recolors both when an earlier comment is removed", () => {
+		const opening = "起点 <!--c:second-->月光";
+		const closing = "还有一段<!--/c:second-->。";
+		const earlier = "别处 <!--c:first-->灯火<!--/c:first-->。";
+		const source = [earlier, "", opening, "", closing].join("\n");
+		const parent = document.createElement("div");
+		// Render the last section first, as Obsidian can do when scrolling.
+		const last = parent.appendChild(document.createElement("p"));
+		last.textContent = "还有一段。";
+		const start = parent.insertBefore(document.createElement("p"), last);
+		start.textContent = "起点 月光";
+		const colorForAuthor: HighlightColorResolver = (_author, cycleColor) => cycleColor ?? null;
+		highlightPostProcessor(last, ctxFor(source, 4, 4), colorForAuthor);
+		highlightPostProcessor(start, ctxFor(source, 2, 2), colorForAuthor);
+		const spans = [...parent.querySelectorAll<HTMLElement>("[data-cid='second']")];
+		expect(spans.map((span) => span.textContent)).toEqual(["月光", "还有一段"]);
+		const colors = () => spans.map((span) => span.style.getPropertyValue("--dc-highlight-color"));
+		expect(colors()).toEqual([COMMENT_COLOR_PALETTE[1], COMMENT_COLOR_PALETTE[1]]);
+
+		syncHighlights(parent, [opening, "", closing].join("\n"), colorForAuthor);
+		expect(colors()).toEqual(["#f2b90d", "#f2b90d"]);
+		expect([...parent.querySelectorAll("[data-cid='second']")]).toEqual(spans);
+	});
+
 	const doc = (status: string) =>
 		[
 			"Ship <!--c:s1-->Friday<!--/c:s1-->.",

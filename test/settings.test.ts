@@ -15,6 +15,7 @@ const settings = (): DocCommentsSettings => ({
 	allowEmptyComments: false,
 	openSidebar: "never",
 	authorColorsEnabled: true,
+	cycleHighlightColors: true,
 	authorColors: {
 		Alice: { color: "#0090ff", mode: "generated" },
 		Former: { color: "#e54d2e", mode: "custom" },
@@ -89,6 +90,23 @@ describe("the setting that expands comment cards", () => {
 });
 
 describe("highlight color settings", () => {
+	test("offers three modes and keeps author assignments through a switch", async () => {
+		const fake = plugin({ status: "ready", authors: ["Alice"] });
+		const before = structuredClone(fake.settings.authorColors);
+		const tab = new DocCommentsSettingTab(new App(), fake as never);
+		const control = tab.getSettingDefinitions().find((definition) => definition.name === "Highlight color mode");
+		expect(control).toMatchObject({ control: { key: "highlightMode", defaultValue: "cycle" } });
+		expect(tab.getControlValue("highlightMode")).toBe("author");
+
+		await tab.setControlValue("highlightMode", "yellow");
+		expect(tab.getControlValue("highlightMode")).toBe("yellow");
+		expect(fake.settings.authorColorsEnabled).toBe(false);
+		await tab.setControlValue("highlightMode", "cycle");
+		expect(tab.getControlValue("highlightMode")).toBe("cycle");
+		expect(fake.settings.cycleHighlightColors).toBe(true);
+		expect(fake.settings.authorColors).toEqual(before);
+	});
+
 	test("defaults author colors to off for vaults without a saved preference", () => {
 		expect(DEFAULT_SETTINGS.authorColorsEnabled).toBe(false);
 	});

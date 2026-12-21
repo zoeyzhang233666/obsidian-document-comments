@@ -3,8 +3,9 @@ import { EditorState } from "@codemirror/state";
 import { commentField, refreshCommentColors } from "../src/editor/state";
 import { commentConfig } from "../src/editor/config";
 import { parseComments } from "../src/format/parse";
-import { applyChanges, computeAddComment } from "../src/editor/edits";
+import { applyChanges, computeAddComment, computeDeleteComment, computeEditEntry } from "../src/editor/edits";
 import type { ResolvedAuthorColor } from "../src/author-colors";
+import { COMMENT_COLOR_PALETTE } from "../src/comment-colors";
 
 const decorationAttributes = (state: EditorState): Array<Record<string, string>> => {
 	const attributes: Array<Record<string, string>> = [];
@@ -48,6 +49,40 @@ const NESTED = [
 ].join("\n");
 
 describe("commentField decorations", () => {
+	test("cycles six colors by anchor and reflows them after insertion or deletion", () => {
+		const anchor = (id: number) => `<!--c:c${id}-->第 ${id} 段<!--/c:c${id}-->`;
+		const body = (id: number) => `<!--co:c${id} by:me status:open\nme: 批注\n-->`;
+		const ids = [1, 2, 3, 4, 5, 6, 7];
+		// Intentionally reverse the thread blocks: only the text anchors set the order.
+		const doc = [...ids.map(anchor), ...ids.slice().reverse().map(body)].join("\n\n");
+		const cfg = commentConfig.combine([]);
+		let state = EditorState.create({
+			doc,
+			extensions: [
+				commentConfig.of({ ...cfg, highlightColorForAuthor: (_author, cycleColor) => cycleColor ?? null }),
+				commentField,
+			],
+		});
+		const colors = () =>
+			decorationAttributes(state)
+				.filter((attrs) => attrs["data-cid"])
+				.map((attrs) => attrs.style?.split(": ")[1]);
+		expect(colors()).toEqual([...COMMENT_COLOR_PALETTE, "#f2b90d"]);
+		expect(new Set(colors()).size).toBe(6);
+
+		const edited = computeEditEntry(doc, "c2", 0, "补充更多段落分析");
+		if (edited.isErr()) throw new Error(edited.error);
+		state = state.update({ changes: edited.value }).state;
+		expect(colors()).toEqual([...COMMENT_COLOR_PALETTE, "#f2b90d"]);
+
+		state = state.update({ changes: { from: 0, insert: `${anchor(8)}\n\n${body(8)}\n\n` } }).state;
+		expect(state.field(commentField).highlightColors.get("c1")).toBe(COMMENT_COLOR_PALETTE[1]);
+		const removed = computeDeleteComment(state.doc.toString(), "c8");
+		if (removed.isErr()) throw new Error(removed.error);
+		state = state.update({ changes: removed.value }).state;
+		expect(colors()).toEqual([...COMMENT_COLOR_PALETTE, "#f2b90d"]);
+	});
+
 	test("carries the original creator and live configured color", () => {
 		let color: ResolvedAuthorColor = "#0090ff";
 		const doc = [
