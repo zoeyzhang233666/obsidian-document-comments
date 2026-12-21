@@ -29,7 +29,7 @@ export const applyCommentEdit = async (
 	const cm = editorViewForFile(app, file);
 	if (cm) {
 		return compute(cm.state.doc.toString()).map((changes) => {
-			cm.dispatch({ changes });
+			if (changes.length > 0) cm.dispatch({ changes, scrollIntoView: false });
 			return cm.state.doc.toString();
 		});
 	}

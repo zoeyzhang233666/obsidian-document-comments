@@ -1,4 +1,4 @@
-import { Notice, editorInfoField } from "obsidian";
+import { Notice, editorInfoField, type TFile } from "obsidian";
 import { Result } from "better-result";
 import type { Text } from "@codemirror/state";
 import { EditorView, PluginValue, ViewPlugin } from "@codemirror/view";
@@ -27,6 +27,7 @@ import { stackTops } from "../ui/stack";
 import { CARD_GAP, FLASH_MS } from "../ui/constants";
 import { buildDraftComposer } from "../ui/draft-composer";
 import { EmptySubmitAction } from "../ui/draft-behavior";
+import type { AutosaveDraft } from "../comment-autosave";
 
 /** Key for the draft composer's anchor in the table-cell lookup. */
 const DRAFT_ANCHOR = "draft:composer";
@@ -46,6 +47,9 @@ class MarginView implements PluginValue {
 	private cards = new Map<string, Card>();
 	private activeId: string | null = null;
 	private draftEl: HTMLElement | null = null;
+	private draftId: string | undefined;
+	private draftSave: AutosaveDraft | undefined;
+	private file: TFile | null = null;
 	private setDraftEmptyAction: ((action: EmptySubmitAction) => void) | null = null;
 	private draftFocused = false;
 	private draftOutside: ((e: MouseEvent) => void) | null = null;
@@ -60,6 +64,7 @@ class MarginView implements PluginValue {
 	private brokenAnchors: { doc: Text; damage: Map<string, AnchorDamage> } | null = null;
 
 	constructor(private view: EditorView) {
+		this.file = this.currentFile();
 		this.container = view.dom.createDiv("doc-comment-margin");
 		// The container lives inside .cm-editor, so CodeMirror would otherwise
 		// intercept clicks/keystrokes meant for our textareas and buttons. Stop
@@ -111,11 +116,22 @@ class MarginView implements PluginValue {
 	}
 
 	update(): void {
+		const file = this.currentFile();
+		if (file !== this.file) {
+			this.syncDraftEl(null);
+			for (const card of this.cards.values()) {
+				card.destroy();
+				card.el.remove();
+			}
+			this.cards.clear();
+			this.file = file;
+		}
 		// Reconcile (pure DOM — safe during the update cycle), then schedule the
 		// geometry-dependent reposition for the measure phase. coordsAtPos throws if
 		// called during an update/construction, so positioning MUST go through
 		// requestMeasure. The key also coalesces bursts into one measure per frame.
 		this.syncDraftEl(this.view.state.field(draftField, false) ?? null);
+		this.updateAutosaveAnchor();
 		this.reconcile();
 		this.requestReposition();
 	}
@@ -143,6 +159,7 @@ class MarginView implements PluginValue {
 	}
 
 	destroy(): void {
+		void this.draftSave?.flush();
 		this.destroyed = true;
 		this.view.scrollDOM.removeEventListener("scroll", this.scrollHandler);
 		this.resizeObserver.disconnect();
@@ -166,7 +183,11 @@ class MarginView implements PluginValue {
 		if (!fv) return [];
 		// Resolved cards stay in the DOM and are hidden via a container class, so
 		// toggling visibility never requires rebuilding the editor.
-		return fv.comments.filter(hasMarginAnchor);
+		return fv.comments.filter((c) => hasMarginAnchor(c) && c.id !== this.draftSave?.id);
+	}
+
+	private currentFile(): TFile | null {
+		return (editorInfoField && this.view.state.field(editorInfoField, false)?.file) ?? null;
 	}
 
 	private reconcile(): void {
@@ -217,10 +238,11 @@ class MarginView implements PluginValue {
 		// workspace-active one (wrong in a background split pane).
 		return {
 			app: cfg.app,
-			sourcePath: () => this.view.state.field(editorInfoField, false)?.file?.path ?? "",
+			sourcePath: () => this.file?.path ?? "",
 			collapsible: true,
 			expanded: cfg.expandCards,
 			colorForAuthor: cfg.colorForAuthor,
+			autosave: cfg.autosave && this.file ? { store: cfg.autosave, file: this.file } : undefined,
 		};
 	}
 
@@ -283,7 +305,16 @@ class MarginView implements PluginValue {
 
 	/** Create/remove the transient "new comment" composer card. */
 	private syncDraftEl(draft: Draft | null): void {
+		if (this.draftEl && (!draft || draft.id !== this.draftId)) {
+			void this.draftSave?.flush();
+			this.draftSave = undefined;
+			this.draftEl.remove();
+			this.draftEl = null;
+			this.setDraftEmptyAction = null;
+			this.removeDraftOutside();
+		}
 		if (draft && !this.draftEl) {
+			this.draftId = draft.id;
 			this.draftEl = this.buildDraftEl();
 			this.container.appendChild(this.draftEl);
 			this.draftFocused = false;
@@ -296,16 +327,14 @@ class MarginView implements PluginValue {
 				}
 			};
 			this.view.dom.ownerDocument.addEventListener("mousedown", this.draftOutside, true);
-		} else if (!draft && this.draftEl) {
-			this.draftEl.remove();
-			this.draftEl = null;
-			this.setDraftEmptyAction = null;
-			this.removeDraftOutside();
 		}
 		if (draft && this.draftEl) this.setDraftEmptyAction?.(this.emptyAction(draft));
 		if (draft && this.draftEl && !this.draftFocused) {
 			this.draftFocused = true;
-			window.setTimeout(() => this.draftEl?.querySelector("textarea")?.focus(), 0);
+			const el = this.draftEl;
+			window.setTimeout(() => {
+				if (this.draftEl === el) el.querySelector("textarea")?.focus({ preventScroll: true });
+			}, 0);
 		}
 	}
 
@@ -319,10 +348,28 @@ class MarginView implements PluginValue {
 	private buildDraftEl(): HTMLElement {
 		const cfg = this.view.state.facet(commentConfig);
 		const initialDraft = this.view.state.field(draftField, false);
+		if (cfg.autosave && initialDraft && this.file) {
+			this.draftSave = cfg.autosave.newComment(
+				this.file,
+				this.cb.getAuthor(),
+				{
+					from: initialDraft.from,
+					to: initialDraft.to,
+					quote: this.view.state.sliceDoc(initialDraft.from, initialDraft.to),
+				},
+				initialDraft.targetHighlightId,
+				initialDraft.id,
+			);
+		}
 		// Editor path: offsets come live from draftField (mapped through every edit),
 		// so no stale-offset verification is needed here.
 		const { el, setEmptyAction } = buildDraftComposer({
 			emptyAction: initialDraft ? this.emptyAction(initialDraft) : "none",
+			autosave: this.draftSave,
+			beforeInput: () => this.updateAutosaveAnchor(),
+			onSaved: () => {
+				if (el === this.draftEl && !this.destroyed) this.view.dispatch({ effects: clearDraft.of(null) });
+			},
 			onCancel: () => this.view.dispatch({ effects: clearDraft.of(null) }),
 			onSubmit: (text) => {
 				const draft = this.view.state.field(draftField, false);
@@ -345,6 +392,14 @@ class MarginView implements PluginValue {
 		});
 		this.setDraftEmptyAction = setEmptyAction;
 		return el;
+	}
+
+	private updateAutosaveAnchor(): void {
+		const draft = this.view.state.field(draftField, false);
+		if (this.draftSave && draft && this.currentFile() === this.file) {
+			const { from, to } = draft;
+			this.draftSave.updateAnchor({ from, to, quote: this.view.state.sliceDoc(from, to) });
+		}
 	}
 
 	private emptyAction(draft: Draft): EmptySubmitAction {

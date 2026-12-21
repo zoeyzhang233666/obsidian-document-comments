@@ -1,10 +1,12 @@
-import { App, Component, Keymap, MarkdownRenderer, Menu, setIcon } from "obsidian";
+import { App, Component, Keymap, MarkdownRenderer, Menu, setIcon, type TFile } from "obsidian";
 import type { Result } from "better-result";
+import type { AutosaveDraft, CommentAutosave } from "../comment-autosave";
 import type { AuthorColorResolver, ResolvedAuthorColor } from "../author-colors";
 import type { AnchorDamage } from "../editor/anchor-repair";
 import { ParsedComment, ReactionTarget } from "../format/types";
 import { isImeComposing } from "../util/dom";
 import { CardEntry, cardEntries, cardSignature, formatRelativeTime } from "./card-format";
+import { bindAutosave, composerEnter } from "./autosave-field";
 
 const QUICK_EMOJI = ["👍", "❤️", "😄", "🎉", "😮", "👀", "🙏"];
 
@@ -56,6 +58,7 @@ export type CardView = {
 	/** Show tall cards whole instead of as a preview, if they fit the column. */
 	expanded?: () => boolean;
 	colorForAuthor?: AuthorColorResolver;
+	autosave?: { store: CommentAutosave; file: TFile };
 };
 
 /** A single margin comment card with the full Notion-style interaction set. */
@@ -71,6 +74,9 @@ export class Card {
 	private draft = "";
 	private savingFirstEntry = false;
 	private savingReply = false;
+	private editSave: AutosaveDraft | undefined;
+	private replySave: AutosaveDraft | undefined;
+	private composing: () => boolean = () => false;
 	/** Measured: the thread exceeds the clamp height / the whole column. */
 	private overflows = false;
 	private tooTall = false;
@@ -151,6 +157,9 @@ export class Card {
 
 	update(comment: ParsedComment): void {
 		this.comment = comment;
+		// A save updates the thread model while the same textarea stays mounted.
+		// Closing or manually confirming the field renders that updated model.
+		if (this.editSave || (this.replySave && this.draft.trim())) return;
 		// Keep an open entry editor across external updates; commit/cancel clear
 		// editingIndex first, so a landed edit still collapses the editor. Only drop
 		// it if the edited entry no longer exists (e.g. deleted elsewhere).
@@ -166,6 +175,8 @@ export class Card {
 	/** Release the markdown-render component (its link/embed child handlers) and any
 	 *  document-level listener when the card is dropped from the margin or sidebar. */
 	destroy(): void {
+		void this.editSave?.flush();
+		void this.replySave?.flush();
 		this.ro.disconnect();
 		this.md.unload();
 		this.el.ownerDocument.removeEventListener("mousedown", this.onDocMouseDown, true);
@@ -203,6 +214,7 @@ export class Card {
 
 	private setOpen(open: boolean): void {
 		if (this.open === open) return;
+		if (!open && (this.editSave || this.composing())) return;
 		const fromHeight = this.clipEl?.offsetHeight ?? 0;
 		this.open = open;
 		this.render();
@@ -214,6 +226,15 @@ export class Card {
 			this.focusComposer();
 		} else {
 			this.el.ownerDocument.removeEventListener("mousedown", this.onDocMouseDown, true);
+			const draft = this.replySave;
+			if (draft) {
+				void draft.flush().then((result) => {
+					if (result.isOk() && !this.open && this.replySave === draft) {
+						this.replySave = undefined;
+						this.draft = "";
+					}
+				});
+			}
 		}
 	}
 
@@ -437,9 +458,12 @@ export class Card {
 			this.editDraft = ta.value;
 			autogrow(ta);
 		});
+		const composing = this.editSave ? bindAutosave(ta, this.editSave) : () => false;
+		this.composing = composing;
 		ta.addEventListener("keydown", (e) => {
+			if (composing() || isImeComposing(e)) return;
 			if (e.key === "Escape") this.cancelEdit();
-			else if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e)) {
+			else if (composerEnter(e)) {
 				e.preventDefault();
 				void this.commitEdit(index, ta.value);
 			}
@@ -477,8 +501,12 @@ export class Card {
 			this.draft = ta.value;
 			autogrow(ta);
 		});
+		const autosave = this.view.autosave;
+		if (autosave) this.replySave ??= autosave.store.reply(autosave.file, this.id, this.cb.getAuthor());
+		const composing = this.replySave ? bindAutosave(ta, this.replySave) : () => false;
+		this.composing = composing;
 		ta.addEventListener("keydown", (e) => {
-			if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e)) {
+			if (composerEnter(e, composing())) {
 				e.preventDefault();
 				void this.submitReply();
 			}
@@ -489,7 +517,7 @@ export class Card {
 	}
 
 	private async submitReply(): Promise<void> {
-		if (this.savingReply) return;
+		if (this.savingReply || this.composing()) return;
 		const ta = this.el.querySelector(".dc-field--composer .dc-field__input");
 		if (!(ta instanceof HTMLTextAreaElement)) return;
 		const text = ta.value.trim();
@@ -497,7 +525,9 @@ export class Card {
 		this.draft = ta.value;
 		this.savingReply = true;
 		this.setFieldSaving(ta.closest(".dc-field"), true);
-		const result = await this.cb.reply(this.id, text);
+		const draft = this.replySave;
+		draft?.update(text);
+		const result = draft ? await draft.flush() : await this.cb.reply(this.id, text);
 		this.savingReply = false;
 		if (result.isErr()) {
 			this.setFieldSaving(this.el.querySelector(".dc-field--composer"), false);
@@ -505,23 +535,25 @@ export class Card {
 			return;
 		}
 		this.draft = "";
+		this.replySave = undefined;
 		this.render();
 		this.cb.onResize();
 	}
 
 	private async commitEdit(index: number, value: string): Promise<void> {
+		if (this.composing() || this.savingFirstEntry) return;
 		const text = value.trim();
 		if (!text) {
 			this.cancelEdit();
 			return;
 		}
-		const addsFirstEntry = this.addingFirstEntry;
-		if (addsFirstEntry) {
-			if (this.savingFirstEntry) return;
+		const draft = this.editSave;
+		if (draft || this.addingFirstEntry) {
 			this.editDraft = value;
 			this.savingFirstEntry = true;
 			this.setFieldSaving(this.el.querySelector(".dc-field--edit"), true);
-			const result = await this.cb.reply(this.id, text);
+			draft?.update(text);
+			const result = draft ? await draft.flush() : await this.cb.reply(this.id, text);
 			this.savingFirstEntry = false;
 			if (result.isErr()) {
 				this.setFieldSaving(this.el.querySelector(".dc-field--edit"), false);
@@ -538,6 +570,8 @@ export class Card {
 	}
 
 	private finishEdit(): void {
+		this.editSave = undefined;
+		this.composing = () => false;
 		this.editingIndex = -1;
 		this.addingFirstEntry = false;
 		this.editDraft = "";
@@ -546,17 +580,23 @@ export class Card {
 	}
 
 	private cancelEdit(): void {
-		this.editingIndex = -1;
-		this.addingFirstEntry = false;
-		this.editDraft = "";
-		this.render();
-		this.cb.onResize();
+		if (this.composing()) return;
+		this.editSave?.discardUnsent();
+		this.finishEdit();
 	}
 
 	private startEdit(index: number): void {
+		if (this.composing()) return;
+		void this.editSave?.flush();
+		void this.replySave?.flush();
 		this.editingIndex = index;
 		this.addingFirstEntry = index === 0 && this.comment.thread.length === 0;
-		this.editDraft = this.comment.thread[index]?.text ?? "";
+		const entry = this.comment.thread[index];
+		const autosave = this.view.autosave;
+		this.editSave = autosave && entry ? autosave.store.edit(autosave.file, this.id, entry) : undefined;
+		if (autosave && this.addingFirstEntry)
+			this.editSave = autosave.store.reply(autosave.file, this.id, this.cb.getAuthor());
+		this.editDraft = entry?.text ?? "";
 		this.render();
 		this.cb.onResize();
 	}

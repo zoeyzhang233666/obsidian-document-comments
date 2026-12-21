@@ -1,5 +1,7 @@
 import { setIcon } from "obsidian";
 import { isImeComposing } from "../util/dom";
+import type { AutosaveDraft } from "../comment-autosave";
+import { bindAutosave, composerEnter } from "./autosave-field";
 import {
 	draftPlaceholder,
 	DraftSubmitHandler,
@@ -14,6 +16,9 @@ export type DraftComposerHandlers = {
 	onCancel: () => void;
 	/** What an empty confirmation does. The caller applies the action. */
 	emptyAction?: EmptySubmitAction;
+	autosave?: AutosaveDraft;
+	onSaved?: () => void;
+	beforeInput?: () => void;
 };
 
 /**
@@ -34,15 +39,25 @@ export const buildDraftComposer = (
 		attr: { placeholder: draftPlaceholder(initialEmptyAction), rows: "2" },
 	});
 	const actions = box.createDiv("dc-field__actions");
+	const composing = handlers.autosave ? bindAutosave(textarea, handlers.autosave, handlers.beforeInput) : () => false;
 	const setSaving = (value: boolean): void => {
 		saving = value;
 		textarea.disabled = value;
 		actions.querySelectorAll<HTMLButtonElement>("button").forEach((button) => (button.disabled = value));
 	};
 	const submit = async (): Promise<void> => {
-		if (saving) return;
+		if (saving || composing()) return;
 		setSaving(true);
-		const result = await submitDraft(textarea.value, handlers.onSubmit);
+		const draft = handlers.autosave;
+		let result;
+		if (draft && (textarea.value.trim() || draft.hasAttemptedSave)) {
+			handlers.beforeInput?.();
+			draft.update(textarea.value);
+			result = await draft.flush();
+			if (result.isOk()) handlers.onSaved?.();
+		} else {
+			result = await submitDraft(textarea.value, handlers.onSubmit);
+		}
 		if (result.isErr()) {
 			setSaving(false);
 			textarea.focus({ preventScroll: true });
@@ -56,6 +71,8 @@ export const buildDraftComposer = (
 	setIcon(cancelBtn, "x");
 	cancelBtn.addEventListener("click", (e) => {
 		e.stopPropagation();
+		if (composing()) return;
+		handlers.autosave?.discardUnsent();
 		handlers.onCancel();
 	});
 
@@ -73,10 +90,12 @@ export const buildDraftComposer = (
 	});
 
 	textarea.addEventListener("keydown", (e) => {
+		if (composing() || isImeComposing(e)) return;
 		if (e.key === "Escape") {
 			e.preventDefault();
+			handlers.autosave?.discardUnsent();
 			handlers.onCancel();
-		} else if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e)) {
+		} else if (composerEnter(e)) {
 			e.preventDefault();
 			void submit();
 		}

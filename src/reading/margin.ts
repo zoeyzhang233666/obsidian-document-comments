@@ -1,4 +1,4 @@
-import { App, MarkdownView, Notice } from "obsidian";
+import { App, MarkdownView, Notice, type TFile } from "obsidian";
 import { Result } from "better-result";
 import { ParsedComment, TextRange } from "../format/types";
 import { hasMarginAnchor, parseComments } from "../format/parse";
@@ -30,9 +30,11 @@ import {
 } from "../author-colors";
 import { cycleColorsFor, type HighlightColorResolver } from "../comment-colors";
 import { isHtmlElement } from "../util/dom";
+import type { AutosaveDraft, CommentAutosave } from "../comment-autosave";
 
 export type ReadingDeps = {
 	app: App;
+	autosave?: CommentAutosave;
 	getAuthor: () => string;
 	colorForAuthor: AuthorColorResolver;
 	highlightColorForAuthor: HighlightColorResolver;
@@ -66,6 +68,7 @@ class ReadingMargin {
 	private draftEmptyAction: EmptySubmitAction = "none";
 	private draftTargetHighlightId: string | undefined;
 	private draftEl: HTMLElement | null = null;
+	private draftSave: AutosaveDraft | undefined;
 	private draftAnchors: HTMLElement[] = [];
 	private cb: CardCallbacks;
 	private scrollHandler = () => this.position();
@@ -78,6 +81,7 @@ class ReadingMargin {
 		private readingView: HTMLElement,
 		private view: MarkdownView,
 		private deps: ReadingDeps,
+		readonly file: TFile | null = view.file,
 	) {
 		this.container = readingView.createDiv("doc-comment-margin");
 		this.scroller = (readingView.querySelector(".markdown-preview-view") as HTMLElement) ?? readingView;
@@ -115,7 +119,7 @@ class ReadingMargin {
 	}
 
 	async refresh(text?: string): Promise<void> {
-		const file = this.view.file;
+		const file = this.file;
 		if (!file) return;
 		let data: string;
 		try {
@@ -125,10 +129,14 @@ class ReadingMargin {
 		} catch {
 			return; // file vanished or unreadable — keep the last render
 		}
+		if (this.destroyed || this.view.file !== file) return;
 		const parsed = parseComments(data);
 		const all = parsed.filter(hasMarginAnchor);
 		// Sidebar open → inline cards step aside (the panel lists them instead).
-		this.comments = this.deps.showComments() && !this.deps.sidebarOpen() ? all : [];
+		this.comments =
+			this.deps.showComments() && !this.deps.sidebarOpen()
+				? all.filter((comment) => comment.id !== this.draftSave?.id)
+				: [];
 		// Reading view is where a broken line shows, so its cards offer the repair too.
 		this.damage = this.comments.length > 0 ? anchorDamage(data, parsed) : new Map<string, AnchorDamage>();
 		const cycleColors = cycleColorsFor(data, parsed);
@@ -139,7 +147,7 @@ class ReadingMargin {
 	}
 
 	private async edit(compute: (doc: string) => Result<Change[], string>): Promise<Result<void, string>> {
-		const file = this.view.file;
+		const file = this.file;
 		if (!file) {
 			const result = Result.err("No file is open.");
 			new Notice(`Couldn't save the comment: ${result.error}`);
@@ -171,6 +179,7 @@ class ReadingMargin {
 			collapsible: true,
 			expanded: this.deps.expandCards,
 			colorForAuthor: this.deps.colorForAuthor,
+			autosave: this.deps.autosave && this.file ? { store: this.deps.autosave, file: this.file } : undefined,
 		};
 		for (const c of this.comments) {
 			const existing = this.cards.get(c.id);
@@ -239,7 +248,9 @@ class ReadingMargin {
 				height: card.el.offsetHeight,
 			});
 		}
-		const draftAnchor = this.draftAnchors[0];
+		const original = this.draftAnchors.find((span) => span.isConnected);
+		const saved = this.draftSave && this.scroller.querySelector(spanSelector(this.draftSave.id));
+		const draftAnchor = original ?? saved;
 		if (this.draftEl && draftAnchor) {
 			placements.push({
 				el: this.draftEl,
@@ -253,8 +264,8 @@ class ReadingMargin {
 
 	/** Show an inline draft composer for a new comment (Reading-view "Add").
 	 *  `expected` is the source text at [from,to], verified when the write lands. */
-	hasDraft(): boolean {
-		return !!this.draft;
+	hasDraftAt(from: number, to: number): boolean {
+		return this.draft?.from === from && this.draft.to === to;
 	}
 
 	showDraft(
@@ -279,18 +290,30 @@ class ReadingMargin {
 		this.draftText = expected;
 		this.draftEmptyAction = emptyAction;
 		this.draftTargetHighlightId = targetHighlightId;
+		if (this.file && this.deps.autosave) {
+			this.draftSave = this.deps.autosave.newComment(
+				this.file,
+				this.deps.getAuthor(),
+				{ from, to, quote: expected },
+				targetHighlightId,
+			);
+		}
 		this.draftEl = this.buildDraftEl();
 		this.container.appendChild(this.draftEl);
 		this.position();
+		const el = this.draftEl;
 		window.setTimeout(() => {
-			const ta = this.draftEl?.querySelector("textarea");
-			if (ta instanceof HTMLTextAreaElement) ta.focus();
+			if (this.draftEl === el) el.querySelector("textarea")?.focus({ preventScroll: true });
 		}, 0);
 	}
 
 	private buildDraftEl(): HTMLElement {
 		const { el } = buildDraftComposer({
 			emptyAction: this.draftEmptyAction,
+			autosave: this.draftSave,
+			onSaved: () => {
+				if (el === this.draftEl && !this.destroyed) this.clearDraft();
+			},
 			onCancel: () => this.clearDraft(),
 			onSubmit: async (text) => {
 				const draft = this.draft;
@@ -312,7 +335,7 @@ class ReadingMargin {
 		expected: string,
 		targetHighlightId?: string,
 	): Promise<Result<void, string>> {
-		const file = this.view.file;
+		const file = this.file;
 		if (!file) {
 			const result = Result.err("No file is open.");
 			new Notice(`Couldn't add the comment: ${result.error}`);
@@ -337,6 +360,8 @@ class ReadingMargin {
 	}
 
 	private clearDraft(): void {
+		void this.draftSave?.flush();
+		this.draftSave = undefined;
 		// Unwrap the temp highlight spans, restoring the original text nodes.
 		this.draftAnchors.forEach((anchor) => {
 			const parent = anchor.parentNode;
@@ -356,6 +381,7 @@ class ReadingMargin {
 		// stack) is dropped immediately on cancel — the editor margin gets this for
 		// free via its dispatch cycle; the reading margin has to ask for it.
 		this.position();
+		if (!this.destroyed) void this.refresh();
 	}
 
 	private setActive(id: string | null): void {
@@ -489,6 +515,11 @@ export class ReadingMarginManager {
 				continue;
 			}
 			let margin = this.margins.get(rv);
+			if (margin && margin.file !== view.file) {
+				margin.destroy();
+				this.margins.delete(rv);
+				margin = undefined;
+			}
 			if (!margin) {
 				margin = new ReadingMargin(rv, view, this.deps);
 				this.margins.set(rv, margin);
@@ -517,12 +548,17 @@ export class ReadingMarginManager {
 		const rv = view.containerEl.querySelector(".markdown-reading-view");
 		if (!isHtmlElement(rv)) return;
 		let margin = this.margins.get(rv);
+		if (margin && margin.file !== view.file) {
+			margin.destroy();
+			this.margins.delete(rv);
+			margin = undefined;
+		}
 		if (!margin) {
 			margin = new ReadingMargin(rv, view, this.deps);
 			this.margins.set(rv, margin);
 			void margin.refresh();
 		}
-		if (automatic && margin.hasDraft()) return;
+		if (automatic && margin.hasDraftAt(from, to)) return;
 		margin.showDraft(from, to, range, expected, emptyAction, targetHighlightId);
 	}
 

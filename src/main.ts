@@ -47,6 +47,8 @@ import {
 import { createAuthorIndex, type AuthorIndex, type AuthorIndexState } from "./author-index";
 import { loadSettingsData, saveSettingsData } from "./settings-storage";
 import { isHtmlElement } from "./util/dom";
+import { CommentAutosave } from "./comment-autosave";
+import { generateId } from "./format/ids";
 
 type AuthorColorStateSnapshot = {
 	assignment: AuthorColorAssignment | undefined;
@@ -75,6 +77,7 @@ export default class DocCommentsPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+		const autosave = new CommentAutosave(this.app);
 		this.addChild(this.markdown);
 		this.authorIndex = createAuthorIndex(this.app.vault);
 		this.unsubscribeAuthorIndex = this.authorIndex.subscribe((state) => this.handleAuthorIndexState(state));
@@ -85,6 +88,7 @@ export default class DocCommentsPlugin extends Plugin {
 			draftField,
 			commentConfig.of({
 				app: this.app,
+				autosave,
 				renderMarkdown: (markdown, el) =>
 					MarkdownRenderer.render(
 						this.app,
@@ -121,6 +125,7 @@ export default class DocCommentsPlugin extends Plugin {
 		// the margin column is managed per reading-view container.
 		const readingDeps: ReadingDeps = {
 			app: this.app,
+			autosave,
 			getAuthor: () => this.authorName(),
 			colorForAuthor: (author) => this.colorForAuthor(author),
 			highlightColorForAuthor: (author, cycleColor) => this.highlightColorForAuthor(author, cycleColor),
@@ -143,6 +148,7 @@ export default class DocCommentsPlugin extends Plugin {
 		// inline floating cards step aside; the in-text highlights stay.
 		const sidebarDeps: SidebarDeps = {
 			app: this.app,
+			autosave,
 			getAuthor: () => this.authorName(),
 			colorForAuthor: (author) => this.colorForAuthor(author),
 			highlightColorForAuthor: readingDeps.highlightColorForAuthor,
@@ -173,6 +179,7 @@ export default class DocCommentsPlugin extends Plugin {
 		// even if layout-change doesn't.
 		this.registerEvent(this.app.workspace.on("resize", () => this.syncSidebarOpen()));
 		this.app.workspace.onLayoutReady(() => {
+			void autosave.noticeRecoveredDrafts();
 			// Register after vault startup so Obsidian's initial create-event burst does
 			// not duplicate a scan when author colors are enabled.
 			this.registerEvent(
@@ -184,6 +191,7 @@ export default class DocCommentsPlugin extends Plugin {
 			);
 			this.registerEvent(
 				this.app.vault.on("modify", (file: TAbstractFile) => {
+					if (file instanceof TFile) void autosave.verify(file);
 					this.scheduleReadingRefresh();
 					if (this.settings.authorColorsEnabled && file instanceof TFile) {
 						this.authorIndex?.scheduleRefresh(file);
@@ -207,6 +215,11 @@ export default class DocCommentsPlugin extends Plugin {
 			void this.openSidebarForNote(this.app.workspace.getActiveFile());
 		});
 
+		this.addCommand({
+			id: "recover-comment-drafts",
+			name: "Recover unsaved comment drafts",
+			callback: () => autosave.openRecovery(),
+		});
 		this.addCommand({
 			id: "add-comment",
 			name: "Add comment",
@@ -338,7 +351,7 @@ export default class DocCommentsPlugin extends Plugin {
 				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 				if (!view?.containerEl.contains(content) || !this.settings.autoOpenComposer) return;
 				if (view.getMode() === "preview") this.startAddCommentReading(view, true);
-				else if (view.getState().source !== true) this.startAddComment(view.editor, true);
+				else this.startAddComment(view.editor, true);
 			});
 		};
 		this.registerDomEvent(doc, "mouseup", (event) => {
@@ -360,7 +373,8 @@ export default class DocCommentsPlugin extends Plugin {
 			if (!automatic) new Notice("Select some text to comment on.");
 			return;
 		}
-		if (automatic && (view.composing || view.state.field(draftField, false))) return;
+		const currentDraft = view.state.field(draftField, false);
+		if (automatic && (view.composing || (currentDraft?.from === from && currentDraft.to === to))) return;
 		const doc = view.state.doc.toString();
 		const targetHighlightId = findHighlightAtSelection(doc, from, to)?.id;
 		if (Platform.isMobile) {
@@ -392,7 +406,7 @@ export default class DocCommentsPlugin extends Plugin {
 			return;
 		}
 		// Show a draft composer card in the margin (Notion-style) instead of a modal.
-		view.dispatch({ effects: setDraft.of({ from, to, targetHighlightId }) });
+		view.dispatch({ effects: setDraft.of({ id: generateId(), from, to, targetHighlightId }) });
 	}
 
 	/** Reading view has no editor surface, so map the rendered selection back to

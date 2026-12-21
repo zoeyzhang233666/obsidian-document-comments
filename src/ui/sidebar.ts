@@ -20,11 +20,13 @@ import { applyCommentEdit, editorViewForFile } from "../editor/routing";
 import { spanSelector } from "../util/css";
 import { CARD_FLASH_MS, FLASH_MS } from "../ui/constants";
 import { centeredScrollTop } from "./scroll";
+import type { CommentAutosave } from "../comment-autosave";
 
 export const COMMENTS_VIEW_TYPE = "document-comments-sidebar";
 
 export type SidebarDeps = {
 	app: App;
+	autosave?: CommentAutosave;
 	getAuthor: () => string;
 	colorForAuthor: AuthorColorResolver;
 	highlightColorForAuthor?: HighlightColorResolver;
@@ -52,6 +54,7 @@ export class CommentsSidebarView extends ItemView {
 	private titleEl!: HTMLElement;
 	private cards = new Map<string, Card>();
 	private file: TFile | null = null;
+	private refreshGeneration = 0;
 	private cb: CardCallbacks;
 	private scheduleRefresh: Debouncer<[], void>;
 	private filter: FilterMode = "open";
@@ -136,6 +139,8 @@ export class CommentsSidebarView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
+		this.refreshGeneration++;
+		this.scheduleRefresh.cancel();
 		if (this.revealFrame !== null) window.cancelAnimationFrame(this.revealFrame);
 		for (const card of this.cards.values()) {
 			card.destroy();
@@ -185,7 +190,12 @@ export class CommentsSidebarView extends ItemView {
 	/** Re-render the list. Returns every comment in the note that has a card, shown
 	 *  under the current filter or not. */
 	private async refresh(text?: string): Promise<ParsedComment[]> {
-		this.file = this.resolveFile();
+		const generation = ++this.refreshGeneration;
+		const nextFile = this.resolveFile();
+		if (nextFile !== this.file) {
+			this.renderComments([]);
+			this.file = nextFile;
+		}
 
 		const file = this.file;
 		if (!file) {
@@ -200,12 +210,14 @@ export class CommentsSidebarView extends ItemView {
 		try {
 			data = text ?? (await this.currentText(file));
 		} catch {
+			if (generation !== this.refreshGeneration) return [];
 			this.renderComments([]);
 			this.titleEl.setText(file.basename);
 			this.paintTabs({ open: 0, resolved: 0, all: 0 });
 			this.setEmpty("Couldn't read this note.");
 			return [];
 		}
+		if (generation !== this.refreshGeneration || this.resolveFile() !== file) return [];
 
 		const parsed = parseComments(data);
 		const cycleColors = cycleColorsFor(data, parsed);
@@ -261,6 +273,7 @@ export class CommentsSidebarView extends ItemView {
 			app: this.app,
 			sourcePath: () => this.file?.path ?? "",
 			colorForAuthor: this.deps.colorForAuthor,
+			autosave: this.deps.autosave && this.file ? { store: this.deps.autosave, file: this.file } : undefined,
 		};
 		const desired: HTMLElement[] = [];
 		for (const c of comments) {
@@ -303,7 +316,9 @@ export class CommentsSidebarView extends ItemView {
 		}
 		const result = await applyCommentEdit(this.app, file, compute);
 		result.match({
-			ok: (newData) => void this.refresh(newData),
+			ok: (newData) => {
+				if (this.resolveFile() === file) void this.refresh(newData);
+			},
 			err: (message) => new Notice(`Couldn't save the comment: ${message}`),
 		});
 		return result.map(() => undefined);

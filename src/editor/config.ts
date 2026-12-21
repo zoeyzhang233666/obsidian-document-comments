@@ -2,10 +2,12 @@ import { Facet } from "@codemirror/state";
 import type { App } from "obsidian";
 import type { AuthorColorResolver } from "../author-colors";
 import type { HighlightColorResolver } from "../comment-colors";
+import type { CommentAutosave } from "../comment-autosave";
 
 export type CommentConfig = {
 	/** App handle, so the inline margin can render comment text as Markdown. */
 	app?: App;
+	autosave?: CommentAutosave;
 	/** Render an anchor's Markdown to detached DOM so Live Preview table
 	 *  highlights can match the text Obsidian actually displays. */
 	renderMarkdown?: (markdown: string, el: HTMLElement) => Promise<void>;

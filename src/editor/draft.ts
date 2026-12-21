@@ -4,7 +4,7 @@ import type { TextRange } from "../format/types";
 
 /** A pending comment range. A target id keeps an existing empty comment stable
  *  if another pane or Sync changes it before submission. */
-export type Draft = TextRange & { targetHighlightId?: string };
+export type Draft = TextRange & { targetHighlightId?: string; id?: string };
 
 export const setDraft = StateEffect.define<Draft>();
 export const clearDraft = StateEffect.define<null>();

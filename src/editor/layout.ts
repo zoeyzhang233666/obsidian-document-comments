@@ -4,6 +4,7 @@ import { commentField } from "./state";
 import { commentConfig, highlightsShown } from "./config";
 import { hasMarginAnchor } from "../format/parse";
 import { authorColorCss } from "../author-colors";
+import { draftField } from "./draft";
 
 // Defined ABOVE editorLayoutField: StateField.define evaluates `provide` EAGERLY
 // at module load, and the provider arrow it builds references this helper. A
@@ -17,6 +18,7 @@ type EditorLayoutAttributes = {
 const editorLayoutAttributes = (state: EditorState): EditorLayoutAttributes => {
 	const cfg = state.facet(commentConfig);
 	const fv = state.field(commentField, false);
+	const draft = state.field(draftField, false);
 	// `dc-has` mirrors the inline column: present only when persistent cards
 	// actually render (comments shown, sidebar not hosting them, not mobile). It is
 	// deliberately NOT tied to the transient draft composer — reserving the column
@@ -33,7 +35,12 @@ const editorLayoutAttributes = (state: EditorState): EditorLayoutAttributes => {
 	const hasColumn =
 		showInline &&
 		!!fv &&
-		fv.comments.some((c) => hasMarginAnchor(c) && (cfg.showResolved() || c.status !== "resolved"));
+		fv.comments.some(
+			(c) =>
+				(c.id !== draft?.id || draft.targetHighlightId) &&
+				hasMarginAnchor(c) &&
+				(cfg.showResolved() || c.status !== "resolved"),
+		);
 
 	const classes: string[] = [];
 	if (hasColumn) classes.push("dc-has");
