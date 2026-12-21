@@ -391,7 +391,7 @@ export default class DocCommentsPlugin extends Plugin {
 					return;
 				}
 				const cm = editorView(view.editor);
-				if (!cm || cm.composing || !cm.hasFocus) return;
+				if (!cm || cm.composing) return;
 				const { doc: text, selection } = cm.state;
 				const { from, to, head } = selection.main;
 				if (from === to || !text.sliceString(from, to).trim()) return;
@@ -404,12 +404,22 @@ export default class DocCommentsPlugin extends Plugin {
 				});
 			});
 		};
-		this.registerDomEvent(doc, "mouseup", (event) => {
-			if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) showAction(event);
-		});
-		this.registerDomEvent(doc, "keyup", (event) => {
-			if (event.key === "Shift" && !event.isComposing) showAction(event);
-		});
+		this.registerDomEvent(
+			doc,
+			"mouseup",
+			(event) => {
+				if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) showAction(event);
+			},
+			true,
+		);
+		this.registerDomEvent(
+			doc,
+			"keyup",
+			(event) => {
+				if (event.key === "Shift" && !event.isComposing) showAction(event);
+			},
+			true,
+		);
 	}
 
 	private hideSelectionActions(): void {
