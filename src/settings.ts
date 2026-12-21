@@ -35,6 +35,8 @@ export type DocCommentsSettings = {
 	/** Show the in-text highlights. Independent of the comment column, so the
 	 *  underlines can stay while the cards are hidden. */
 	showHighlights: boolean;
+	showHighlightUnderlines: boolean;
+	autoOpenComposer: boolean;
 	/** Move the text left so the [text + column] block is centered as a unit. Off
 	 *  keeps the text where Obsidian centers it and moves it only as far as the
 	 *  column needs. Off adds `dc-centered` next to `dc-has` (see editor/layout.ts
@@ -61,6 +63,8 @@ export const DEFAULT_SETTINGS: DocCommentsSettings = {
 	showComments: true,
 	showResolved: false,
 	showHighlights: true,
+	showHighlightUnderlines: false,
+	autoOpenComposer: true,
 	shiftTextForComments: true,
 	openSidebar: "never",
 	expandCards: false,
@@ -115,6 +119,20 @@ const SETTING_META: ReadonlyArray<{
 		name: "Show highlights",
 		desc: "Show the highlighted text. Stays on when the comment column is hidden.",
 		aliases: ["text highlights", "underlines"],
+		control: { type: "toggle" },
+	},
+	{
+		key: "showHighlightUnderlines",
+		name: "Underline highlighted text",
+		desc: "Add the original underline to comment highlights.",
+		aliases: ["highlight underline"],
+		control: { type: "toggle" },
+	},
+	{
+		key: "autoOpenComposer",
+		name: "Comment on text selection",
+		desc: "Open the comment composer when you finish selecting note text on desktop.",
+		aliases: ["select to comment"],
 		control: { type: "toggle" },
 	},
 	{
@@ -380,6 +398,8 @@ export class DocCommentsSettingTab extends PluginSettingTab {
 		else if (key === "showComments") this.plugin.settings.showComments = Boolean(value);
 		else if (key === "showResolved") this.plugin.settings.showResolved = Boolean(value);
 		else if (key === "showHighlights") this.plugin.settings.showHighlights = Boolean(value);
+		else if (key === "showHighlightUnderlines") this.plugin.settings.showHighlightUnderlines = Boolean(value);
+		else if (key === "autoOpenComposer") this.plugin.settings.autoOpenComposer = Boolean(value);
 		else if (key === "shiftTextForComments") this.plugin.settings.shiftTextForComments = Boolean(value);
 		else if (key === "openSidebar") this.plugin.settings.openSidebar = value as OpenSidebarMode;
 		else if (key === "expandCards") this.plugin.settings.expandCards = Boolean(value);

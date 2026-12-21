@@ -37,6 +37,7 @@ type TableColorRanges = {
 	color: ResolvedAuthorColor;
 	resolved: boolean;
 	active: boolean;
+	underline: boolean;
 	ranges: Range[];
 };
 type TableRanges = Map<string, TableColorRanges>;
@@ -49,18 +50,29 @@ const rangesByDocument = new WeakMap<Document, Map<EditorView, TableRanges>>();
 const namesByDocument = new WeakMap<Document, Set<string>>();
 const stylesByDocument = new WeakMap<Document, HTMLStyleElement>();
 
-export const tableHighlightName = (color: ResolvedAuthorColor, resolved: boolean, active = false): string => {
+export const tableHighlightName = (
+	color: ResolvedAuthorColor,
+	resolved: boolean,
+	active = false,
+	underline = true,
+): string => {
 	const state = `${resolved ? "resolved" : "open"}${active ? "-active" : ""}`;
-	return `document-comments-table-${state}-${color ? color.slice(1) : "default"}`;
+	return `document-comments-table-${state}-${color ? color.slice(1) : "default"}${underline ? "" : "-fill"}`;
 };
 
-export const tableHighlightRule = (color: ResolvedAuthorColor, resolved: boolean, active = false): string => {
-	const name = tableHighlightName(color, resolved, active);
+export const tableHighlightRule = (
+	color: ResolvedAuthorColor,
+	resolved: boolean,
+	active = false,
+	underline = true,
+): string => {
+	const name = tableHighlightName(color, resolved, active, underline);
 	const cssColor = authorColorCss(color);
 	// Mirror the DOM highlight's 18% / 38% pair, so hovering a card emphasizes
 	// table text exactly as much as it emphasizes prose.
 	const mix = (percent: number) => `color-mix(in srgb, ${cssColor} ${percent}%, transparent)`;
-	const background = active ? mix(38) : resolved ? "transparent" : mix(18);
+	const background = active ? mix(38) : resolved ? (underline ? "transparent" : mix(9)) : mix(18);
+	if (!underline) return `::highlight(${name}) { background-color: ${background}; }`;
 	const decoration = resolved ? "dashed" : "solid";
 	return `::highlight(${name}) { background-color: ${background}; text-decoration-line: underline; text-decoration-style: ${decoration}; text-decoration-color: ${cssColor}; }`;
 };
@@ -220,6 +232,7 @@ class TableHighlights {
 
 		const doc = this.view.state.doc.toString();
 		const colors = this.view.state.field(commentField, false)?.highlightColors;
+		const underline = cfg.showHighlightUnderlines?.() ?? true;
 		const comments = getComments(this.view.state).filter(
 			(comment) => cfg.showResolved() || comment.status !== "resolved",
 		);
@@ -249,8 +262,8 @@ class TableHighlights {
 			nextMatch.set(content, match.next);
 			const color = colors?.get(target.id) ?? null;
 			const active = target.id === this.activeId;
-			const name = tableHighlightName(color, target.resolved, active);
-			const entry = ranges.get(name) ?? { color, resolved: target.resolved, active, ranges: [] };
+			const name = tableHighlightName(color, target.resolved, active, underline);
+			const entry = ranges.get(name) ?? { color, resolved: target.resolved, active, underline, ranges: [] };
 			entry.ranges.push(match.range);
 			ranges.set(name, entry);
 			painted.set(target.id, [...(painted.get(target.id) ?? []), match.range]);
@@ -366,7 +379,7 @@ const updateHighlightStyles = (doc: Document, ranges: ReadonlyMap<string, TableC
 		stylesByDocument.set(doc, style);
 	}
 	style.textContent = [...ranges.entries()]
-		.map(([, entry]) => tableHighlightRule(entry.color, entry.resolved, entry.active))
+		.map(([, entry]) => tableHighlightRule(entry.color, entry.resolved, entry.active, entry.underline))
 		.join("\n");
 };
 

@@ -16,6 +16,8 @@ const settings = (): DocCommentsSettings => ({
 	openSidebar: "never",
 	authorColorsEnabled: true,
 	cycleHighlightColors: true,
+	showHighlightUnderlines: false,
+	autoOpenComposer: true,
 	authorColors: {
 		Alice: { color: "#0090ff", mode: "generated" },
 		Former: { color: "#e54d2e", mode: "custom" },

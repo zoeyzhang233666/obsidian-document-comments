@@ -42,6 +42,7 @@ const editorLayoutAttributes = (state: EditorState): EditorLayoutAttributes => {
 	// panel hosts the cards (dc-has off) and while the column is hidden entirely,
 	// except on mobile (see highlightsShown).
 	if (highlightsShown(cfg)) classes.push("dc-highlights");
+	if (cfg.showHighlightUnderlines?.() === false) classes.push("dc-no-underline");
 	if (!cfg.showResolved()) classes.push("dc-hide-resolved");
 	const draftColor = authorColorCss((cfg.highlightColorForAuthor ?? cfg.colorForAuthor)(cfg.author()));
 	return {

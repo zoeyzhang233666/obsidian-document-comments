@@ -39,6 +39,7 @@ export type ReadingDeps = {
 	showComments: () => boolean;
 	showResolved: () => boolean;
 	showHighlights: () => boolean;
+	showHighlightUnderlines?: () => boolean;
 	/** Keep the text centered while the column shows (see CommentConfig.centerText). */
 	centerText: () => boolean;
 	expandCards: () => boolean;
@@ -252,6 +253,10 @@ class ReadingMargin {
 
 	/** Show an inline draft composer for a new comment (Reading-view "Add").
 	 *  `expected` is the source text at [from,to], verified when the write lands. */
+	hasDraft(): boolean {
+		return !!this.draft;
+	}
+
 	showDraft(
 		from: number,
 		to: number,
@@ -466,6 +471,7 @@ export class ReadingMarginManager {
 			const rv = view.containerEl.querySelector(".markdown-reading-view");
 			if (!isHtmlElement(rv)) continue;
 			active.add(rv);
+			rv.toggleClass("dc-no-underline", this.deps.showHighlightUnderlines?.() === false);
 			// Against the text this pane shows, not the file: an editing pane on the same
 			// note is ahead of the file until it saves, and this pane shows its text.
 			const shown = view.getViewData();
@@ -506,6 +512,7 @@ export class ReadingMarginManager {
 		expected: string,
 		emptyAction: EmptySubmitAction,
 		targetHighlightId?: string,
+		automatic = false,
 	): void {
 		const rv = view.containerEl.querySelector(".markdown-reading-view");
 		if (!isHtmlElement(rv)) return;
@@ -515,6 +522,7 @@ export class ReadingMarginManager {
 			this.margins.set(rv, margin);
 			void margin.refresh();
 		}
+		if (automatic && margin.hasDraft()) return;
 		margin.showDraft(from, to, range, expected, emptyAction, targetHighlightId);
 	}
 

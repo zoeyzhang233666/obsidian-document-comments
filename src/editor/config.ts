@@ -22,6 +22,7 @@ export type CommentConfig = {
 	showResolved: () => boolean;
 	/** Whether the in-text highlights render at all. Independent of showComments. */
 	showHighlights: () => boolean;
+	showHighlightUnderlines?: () => boolean;
 	/** Keep the text where Obsidian centers it while the column shows, instead of
 	 *  shifting it left so the [text + column] block is centered. */
 	centerText: () => boolean;

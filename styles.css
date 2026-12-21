@@ -121,6 +121,13 @@ body {
 	background-color: transparent;
 	border-bottom: 1px dashed var(--dc-highlight-border);
 }
+.dc-no-underline .doc-comment-span {
+	border-bottom-width: 0;
+}
+.dc-no-underline .doc-comment-span.is-resolved:where(:not(.is-active)) {
+	--dc-highlight-bg: color-mix(in srgb, var(--dc-highlight-color) 9%, transparent);
+	background-color: var(--dc-highlight-bg);
+}
 /* Live Preview table rules are generated per owner document because CSS Custom
    Highlight ranges cannot carry per-range custom properties. */
 /* A selected no-space marker needs distinct caret endpoints, but the raw HTML

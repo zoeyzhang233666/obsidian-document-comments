@@ -46,6 +46,7 @@ import {
 } from "./author-colors";
 import { createAuthorIndex, type AuthorIndex, type AuthorIndexState } from "./author-index";
 import { loadSettingsData, saveSettingsData } from "./settings-storage";
+import { isHtmlElement } from "./util/dom";
 
 type AuthorColorStateSnapshot = {
 	assignment: AuthorColorAssignment | undefined;
@@ -98,6 +99,7 @@ export default class DocCommentsPlugin extends Plugin {
 				showComments: () => this.settings.showComments,
 				showResolved: () => this.settings.showResolved,
 				showHighlights: () => this.settings.showHighlights,
+				showHighlightUnderlines: () => this.settings.showHighlightUnderlines,
 				centerText: () => !this.settings.shiftTextForComments,
 				expandCards: () => this.settings.expandCards,
 				allowEmptyComments: () => this.settings.allowEmptyComments,
@@ -125,6 +127,7 @@ export default class DocCommentsPlugin extends Plugin {
 			showComments: () => this.settings.showComments,
 			showResolved: () => this.settings.showResolved,
 			showHighlights: () => this.settings.showHighlights,
+			showHighlightUnderlines: () => this.settings.showHighlightUnderlines,
 			centerText: () => !this.settings.shiftTextForComments,
 			expandCards: () => this.settings.expandCards,
 			allowEmptyComments: () => this.settings.allowEmptyComments,
@@ -209,6 +212,12 @@ export default class DocCommentsPlugin extends Plugin {
 			name: "Add comment",
 			editorCallback: (editor) => this.startAddComment(editor),
 		});
+		if (!Platform.isMobile) {
+			this.watchSelections(document);
+			this.registerEvent(
+				this.app.workspace.on("window-open", (_workspace, win) => this.watchSelections(win.document)),
+			);
+		}
 
 		this.registerEvent(
 			this.app.workspace.on("editor-menu", (menu, editor, info) => this.addCommentMenuItem(menu, editor, info)),
@@ -318,17 +327,40 @@ export default class DocCommentsPlugin extends Plugin {
 		);
 	}
 
-	private startAddComment(editor: Editor): void {
+	private watchSelections(doc: Document): void {
+		const openComposer = (event: MouseEvent | KeyboardEvent): void => {
+			if (!this.settings.autoOpenComposer || !this.settings.showComments || event.defaultPrevented) return;
+			const target = event.target;
+			if (!isHtmlElement(target) || target.closest(".doc-comment-card, .markdown-embed, .internal-embed")) return;
+			const content = target.closest(".cm-content, .markdown-preview-view");
+			if (!content) return;
+			doc.defaultView?.requestAnimationFrame(() => {
+				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+				if (!view?.containerEl.contains(content) || !this.settings.autoOpenComposer) return;
+				if (view.getMode() === "preview") this.startAddCommentReading(view, true);
+				else if (view.getState().source !== true) this.startAddComment(view.editor, true);
+			});
+		};
+		this.registerDomEvent(doc, "mouseup", (event) => {
+			if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) openComposer(event);
+		});
+		this.registerDomEvent(doc, "keyup", (event) => {
+			if (event.key === "Shift" && !event.isComposing) openComposer(event);
+		});
+	}
+
+	private startAddComment(editor: Editor, automatic = false): void {
 		const view = editorView(editor);
 		if (!view) {
-			new Notice("Couldn't access the editor.");
+			if (!automatic) new Notice("Couldn't access the editor.");
 			return;
 		}
 		const { from, to, empty } = view.state.selection.main;
-		if (empty) {
-			new Notice("Select some text to comment on.");
+		if (empty || (automatic && !view.state.doc.sliceString(from, to).trim())) {
+			if (!automatic) new Notice("Select some text to comment on.");
 			return;
 		}
+		if (automatic && (view.composing || view.state.field(draftField, false))) return;
 		const doc = view.state.doc.toString();
 		const targetHighlightId = findHighlightAtSelection(doc, from, to)?.id;
 		if (Platform.isMobile) {
@@ -365,29 +397,30 @@ export default class DocCommentsPlugin extends Plugin {
 
 	/** Reading view has no editor surface, so map the rendered selection back to
 	 *  source offsets (best-effort) and prompt for the comment text. */
-	private startAddCommentReading(view: MarkdownView): void {
-		const selection = activeWindow.getSelection();
+	private startAddCommentReading(view: MarkdownView, automatic = false): void {
+		const selection = view.containerEl.ownerDocument.getSelection();
 		const selected = selection?.toString() ?? "";
 		if (!selection || selection.rangeCount === 0 || !selected.trim()) {
-			new Notice("Select some text to comment on.");
+			if (!automatic) new Notice("Select some text to comment on.");
 			return;
 		}
 		const section = selection.anchorNode ? findSectionRange(selection.anchorNode) : null;
 		if (!section) {
-			new Notice("Couldn't locate that selection in the note.");
+			if (!automatic) new Notice("Couldn't locate that selection in the note.");
 			return;
 		}
 		// The selection may sit inside an embed or a hover preview — a different
 		// file's rendered block. Its offsets are meaningless in the host file, so
 		// refuse rather than write markers into the host at the wrong place.
 		if (section.sourcePath !== view.file?.path) {
-			new Notice("Can only comment on this note's own text, not embedded content.");
+			if (!automatic) new Notice("Can only comment on this note's own text, not embedded content.");
 			return;
 		}
 		const data = view.getViewData();
 		const sourceSelection = mapReadingSelection(selection, section, data);
 		if (!sourceSelection) {
-			new Notice("Couldn't map the selection to the Markdown — try selecting within one paragraph.");
+			if (!automatic)
+				new Notice("Couldn't map the selection to the Markdown — try selecting within one paragraph.");
 			return;
 		}
 		const { from, to, expected } = sourceSelection;
@@ -418,6 +451,7 @@ export default class DocCommentsPlugin extends Plugin {
 			expected,
 			emptyAction,
 			targetHighlightId,
+			automatic,
 		);
 	}
 
