@@ -49,6 +49,7 @@ import { loadSettingsData, saveSettingsData } from "./settings-storage";
 import { isHtmlElement } from "./util/dom";
 import { CommentAutosave } from "./comment-autosave";
 import { generateId } from "./format/ids";
+import { SelectionAction } from "./ui/selection-action";
 
 type AuthorColorStateSnapshot = {
 	assignment: AuthorColorAssignment | undefined;
@@ -74,6 +75,7 @@ export default class DocCommentsPlugin extends Plugin {
 	/** True while the "All discussions" sidebar panel is mounted. */
 	private sidebarOpen = false;
 	private openingSidebar = false;
+	private selectionActions = new Map<Document, SelectionAction>();
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -230,6 +232,15 @@ export default class DocCommentsPlugin extends Plugin {
 			this.registerEvent(
 				this.app.workspace.on("window-open", (_workspace, win) => this.watchSelections(win.document)),
 			);
+			this.registerEvent(
+				this.app.workspace.on("window-close", (_workspace, win) => {
+					const doc = win.document;
+					this.selectionActions.get(doc)?.destroy();
+					this.selectionActions.delete(doc);
+				}),
+			);
+			this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.hideSelectionActions()));
+			this.registerEvent(this.app.workspace.on("file-open", () => this.hideSelectionActions()));
 		}
 
 		this.registerEvent(
@@ -341,7 +352,9 @@ export default class DocCommentsPlugin extends Plugin {
 	}
 
 	private watchSelections(doc: Document): void {
-		const openComposer = (event: MouseEvent | KeyboardEvent): void => {
+		const action = new SelectionAction(doc);
+		this.selectionActions.set(doc, action);
+		const showAction = (event: MouseEvent | KeyboardEvent): void => {
 			if (!this.settings.autoOpenComposer || !this.settings.showComments || event.defaultPrevented) return;
 			const target = event.target;
 			if (!isHtmlElement(target) || target.closest(".doc-comment-card, .markdown-embed, .internal-embed")) return;
@@ -349,32 +362,73 @@ export default class DocCommentsPlugin extends Plugin {
 			if (!content) return;
 			doc.defaultView?.requestAnimationFrame(() => {
 				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (!view?.containerEl.contains(content) || !this.settings.autoOpenComposer) return;
-				if (view.getMode() === "preview") this.startAddCommentReading(view, true);
-				else this.startAddComment(view.editor, true);
+				if (!view?.file || !view.containerEl.contains(content) || this.selectionActions.get(doc) !== action)
+					return;
+				const file = view.file;
+				const mode = view.getMode();
+				const isCurrent = () =>
+					this.settings.autoOpenComposer &&
+					this.settings.showComments &&
+					view.file === file &&
+					view.getMode() === mode &&
+					view.containerEl.contains(content) &&
+					this.app.workspace.getActiveViewOfType(MarkdownView) === view;
+				if (mode === "preview") {
+					const selection = doc.getSelection();
+					if (!selection?.rangeCount || selection.isCollapsed || !selection.toString().trim()) return;
+					const range = selection.getRangeAt(0).cloneRange();
+					if (!content.contains(range.commonAncestorContainer)) return;
+					if (findSectionRange(range.startContainer)?.sourcePath !== file.path) return;
+					action.show({
+						rect: range.getBoundingClientRect(),
+						isCurrent: () =>
+							isCurrent() &&
+							selection.rangeCount > 0 &&
+							selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, range) === 0 &&
+							selection.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END, range) === 0,
+						open: () => this.startAddCommentReading(view),
+					});
+					return;
+				}
+				const cm = editorView(view.editor);
+				if (!cm || cm.composing || !cm.hasFocus) return;
+				const { doc: text, selection } = cm.state;
+				const { from, to, head } = selection.main;
+				if (from === to || !text.sliceString(from, to).trim()) return;
+				const rect = cm.coordsAtPos(head, head === to ? -1 : 1);
+				if (!rect) return;
+				action.show({
+					rect,
+					isCurrent: () => isCurrent() && cm.state.doc === text && cm.state.selection.eq(selection),
+					open: () => this.startAddComment(view.editor),
+				});
 			});
 		};
 		this.registerDomEvent(doc, "mouseup", (event) => {
-			if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) openComposer(event);
+			if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) showAction(event);
 		});
 		this.registerDomEvent(doc, "keyup", (event) => {
-			if (event.key === "Shift" && !event.isComposing) openComposer(event);
+			if (event.key === "Shift" && !event.isComposing) showAction(event);
 		});
 	}
 
-	private startAddComment(editor: Editor, automatic = false): void {
+	private hideSelectionActions(): void {
+		for (const action of this.selectionActions.values()) action.hide();
+	}
+
+	private startAddComment(editor: Editor): void {
 		const view = editorView(editor);
 		if (!view) {
-			if (!automatic) new Notice("Couldn't access the editor.");
+			new Notice("Couldn't access the editor.");
 			return;
 		}
 		const { from, to, empty } = view.state.selection.main;
-		if (empty || (automatic && !view.state.doc.sliceString(from, to).trim())) {
-			if (!automatic) new Notice("Select some text to comment on.");
+		if (empty) {
+			new Notice("Select some text to comment on.");
 			return;
 		}
 		const currentDraft = view.state.field(draftField, false);
-		if (automatic && (view.composing || (currentDraft?.from === from && currentDraft.to === to))) return;
+		if (view.composing || (currentDraft?.from === from && currentDraft.to === to)) return;
 		const doc = view.state.doc.toString();
 		const targetHighlightId = findHighlightAtSelection(doc, from, to)?.id;
 		if (Platform.isMobile) {
@@ -411,30 +465,29 @@ export default class DocCommentsPlugin extends Plugin {
 
 	/** Reading view has no editor surface, so map the rendered selection back to
 	 *  source offsets (best-effort) and prompt for the comment text. */
-	private startAddCommentReading(view: MarkdownView, automatic = false): void {
+	private startAddCommentReading(view: MarkdownView): void {
 		const selection = view.containerEl.ownerDocument.getSelection();
 		const selected = selection?.toString() ?? "";
 		if (!selection || selection.rangeCount === 0 || !selected.trim()) {
-			if (!automatic) new Notice("Select some text to comment on.");
+			new Notice("Select some text to comment on.");
 			return;
 		}
 		const section = selection.anchorNode ? findSectionRange(selection.anchorNode) : null;
 		if (!section) {
-			if (!automatic) new Notice("Couldn't locate that selection in the note.");
+			new Notice("Couldn't locate that selection in the note.");
 			return;
 		}
 		// The selection may sit inside an embed or a hover preview — a different
 		// file's rendered block. Its offsets are meaningless in the host file, so
 		// refuse rather than write markers into the host at the wrong place.
 		if (section.sourcePath !== view.file?.path) {
-			if (!automatic) new Notice("Can only comment on this note's own text, not embedded content.");
+			new Notice("Can only comment on this note's own text, not embedded content.");
 			return;
 		}
 		const data = view.getViewData();
 		const sourceSelection = mapReadingSelection(selection, section, data);
 		if (!sourceSelection) {
-			if (!automatic)
-				new Notice("Couldn't map the selection to the Markdown — try selecting within one paragraph.");
+			new Notice("Couldn't map the selection to the Markdown — try selecting within one paragraph.");
 			return;
 		}
 		const { from, to, expected } = sourceSelection;
@@ -465,7 +518,6 @@ export default class DocCommentsPlugin extends Plugin {
 			expected,
 			emptyAction,
 			targetHighlightId,
-			automatic,
 		);
 	}
 
@@ -548,6 +600,7 @@ export default class DocCommentsPlugin extends Plugin {
 
 	/** Force open editors + reading views (+ the sidebar) to re-evaluate live config. */
 	refreshEditors(): void {
+		this.hideSelectionActions();
 		this.app.workspace.getLeavesOfType("markdown").forEach((leaf: WorkspaceLeaf) => {
 			editorViewFromLeaf(leaf)?.dispatch({ effects: refreshCommentColors.of(null) });
 		});
@@ -649,6 +702,8 @@ export default class DocCommentsPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		for (const action of this.selectionActions.values()) action.destroy();
+		this.selectionActions.clear();
 		// Drop pending color work rather than letting it fire against a torn-down
 		// plugin — on a reload, a late write would clobber the new instance's data.
 		// loadSettings and the vault scan reassign anything dropped here.

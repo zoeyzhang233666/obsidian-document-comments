@@ -543,7 +543,6 @@ export class ReadingMarginManager {
 		expected: string,
 		emptyAction: EmptySubmitAction,
 		targetHighlightId?: string,
-		automatic = false,
 	): void {
 		const rv = view.containerEl.querySelector(".markdown-reading-view");
 		if (!isHtmlElement(rv)) return;
@@ -558,7 +557,7 @@ export class ReadingMarginManager {
 			this.margins.set(rv, margin);
 			void margin.refresh();
 		}
-		if (automatic && margin.hasDraftAt(from, to)) return;
+		if (margin.hasDraftAt(from, to)) return;
 		margin.showDraft(from, to, range, expected, emptyAction, targetHighlightId);
 	}
 
