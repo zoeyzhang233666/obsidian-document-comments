@@ -36,7 +36,7 @@ export type DocCommentsSettings = {
 	 *  underlines can stay while the cards are hidden. */
 	showHighlights: boolean;
 	showHighlightUnderlines: boolean;
-	/** Show the selection shortcut. Keep the saved key from the earlier composer setting. */
+	/** Show the composer on selection without moving keyboard focus. */
 	autoOpenComposer: boolean;
 	/** Move the text left so the [text + column] block is centered as a unit. Off
 	 *  keeps the text where Obsidian centers it and moves it only as far as the
@@ -131,8 +131,8 @@ const SETTING_META: ReadonlyArray<{
 	},
 	{
 		key: "autoOpenComposer",
-		name: "Show comment button on selection",
-		desc: "Show an Add comment button after selecting note text on desktop. Click it to start a comment.",
+		name: "Show comment box on selection",
+		desc: "Show the comment box after selecting note text on desktop. Keep typing in the note or click the box to comment.",
 		aliases: ["select to comment"],
 		control: { type: "toggle" },
 	},

@@ -4,17 +4,20 @@ import type { TextRange } from "../format/types";
 
 /** A pending comment range. A target id keeps an existing empty comment stable
  *  if another pane or Sync changes it before submission. */
-export type Draft = TextRange & { targetHighlightId?: string; id?: string };
+export type Draft = TextRange & { targetHighlightId?: string; id?: string; passive?: boolean };
 
 export const setDraft = StateEffect.define<Draft>();
 export const clearDraft = StateEffect.define<null>();
+export const activateDraft = StateEffect.define<null>();
 
 // Defined BEFORE draftField: newer CodeMirror evaluates a field's `provide`
 // eagerly inside StateField.define (at module load), so anything it references
 // must already be initialized — a `const` declared after the field is still in
 // its temporal dead zone and throws, nulling the decoration provider.
 const draftDecorations = (draft: Draft | null): DecorationSet => {
-	if (!draft || draft.to <= draft.from) return Decoration.none;
+	// The editor's native selection is enough while the preview is passive.
+	// Adding a mark would redraw the text under the selection.
+	if (!draft || draft.passive || draft.to <= draft.from) return Decoration.none;
 	return Decoration.set([Decoration.mark({ class: "doc-comment-span dc-draft" }).range(draft.from, draft.to)]);
 };
 
@@ -29,6 +32,11 @@ export const draftField = StateField.define<Draft | null>({
 		for (const e of tr.effects) {
 			if (e.is(setDraft)) return { ...e.value };
 			if (e.is(clearDraft)) return null;
+			if (e.is(activateDraft) && value?.passive) return { ...value, passive: false };
+		}
+		if (value?.passive) {
+			const { from, to } = tr.newSelection.main;
+			return tr.docChanged || from !== value.from || to !== value.to ? null : value;
 		}
 		if (value && tr.docChanged) {
 			const from = tr.changes.mapPos(value.from, 1);

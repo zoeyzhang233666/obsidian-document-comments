@@ -82,15 +82,6 @@ body {
 	);
 }
 
-.dc-selection-action {
-	position: fixed;
-	z-index: var(--layer-popover, 30);
-	cursor: pointer;
-	padding: 4px 9px;
-	height: auto;
-	font-size: var(--font-ui-smaller);
-}
-
 /* The highlighted span in the text. */
 .doc-comment-span {
 	--dc-highlight-bg: color-mix(in srgb, var(--dc-highlight-color) 18%, transparent);

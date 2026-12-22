@@ -70,6 +70,8 @@ class ReadingMargin {
 	private draftEl: HTMLElement | null = null;
 	private draftSave: AutosaveDraft | undefined;
 	private draftAnchors: HTMLElement[] = [];
+	private draftRange: Range | null = null;
+	private passiveDraft = false;
 	private cb: CardCallbacks;
 	private scrollHandler = () => this.position();
 	private resizeObserver: ResizeObserver;
@@ -250,7 +252,7 @@ class ReadingMargin {
 		}
 		const original = this.draftAnchors.find((span) => span.isConnected);
 		const saved = this.draftSave && this.scroller.querySelector(spanSelector(this.draftSave.id));
-		const draftAnchor = original ?? saved;
+		const draftAnchor = original ?? saved ?? this.draftRange;
 		if (this.draftEl && draftAnchor) {
 			placements.push({
 				el: this.draftEl,
@@ -262,12 +264,29 @@ class ReadingMargin {
 		placements.forEach((p, i) => p.el.setCssStyles({ top: `${tops[i]}px` }));
 	}
 
-	/** Show an inline draft composer for a new comment (Reading-view "Add").
-	 *  `expected` is the source text at [from,to], verified when the write lands. */
-	hasDraftAt(from: number, to: number): boolean {
-		return this.draft?.from === from && this.draft.to === to;
+	dismissPassiveDraft(): void {
+		if (this.passiveDraft) this.clearDraft();
 	}
 
+	private checkDraftSelection = (): void => {
+		const selection = this.scroller.ownerDocument.getSelection();
+		const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+		if (
+			!range ||
+			!this.draftRange ||
+			range.compareBoundaryPoints(Range.START_TO_START, this.draftRange) !== 0 ||
+			range.compareBoundaryPoints(Range.END_TO_END, this.draftRange) !== 0
+		) {
+			this.dismissPassiveDraft();
+		}
+	};
+
+	private activateDraft = (): void => {
+		this.passiveDraft = false;
+		this.scroller.ownerDocument.removeEventListener("selectionchange", this.checkDraftSelection);
+	};
+
+	/** `expected` is the source at the selection, verified when the write lands. */
 	showDraft(
 		from: number,
 		to: number,
@@ -275,16 +294,31 @@ class ReadingMargin {
 		expected: string,
 		emptyAction: EmptySubmitAction,
 		targetHighlightId?: string,
+		passive = false,
 	): void {
-		this.clearDraft();
-		this.draftAnchors = wrapSelectedText(range, () => {
-			const span = this.scroller.createSpan({ cls: "doc-comment-span dc-draft" });
-			span.detach();
-			return span;
-		});
-		if (this.draftAnchors.length === 0) {
-			new Notice("Select some text to comment on.");
+		if (this.draft?.from === from && this.draft.to === to) {
+			if (!passive && this.passiveDraft) {
+				this.activateDraft();
+				this.draftEl?.querySelector("textarea")?.focus({ preventScroll: true });
+			}
 			return;
+		}
+		if (passive && this.draft && !this.passiveDraft) return;
+		this.clearDraft();
+		if (passive) {
+			// Wrapping the selected text in spans mutates the browser's native range.
+			// Use its geometry directly so copying still sees the original selection.
+			this.draftRange = range.cloneRange();
+		} else {
+			this.draftAnchors = wrapSelectedText(range, () => {
+				const span = this.scroller.createSpan({ cls: "doc-comment-span dc-draft" });
+				span.detach();
+				return span;
+			});
+			if (this.draftAnchors.length === 0) {
+				new Notice("Select some text to comment on.");
+				return;
+			}
 		}
 		this.draft = { from, to };
 		this.draftText = expected;
@@ -302,9 +336,16 @@ class ReadingMargin {
 		this.container.appendChild(this.draftEl);
 		this.position();
 		const el = this.draftEl;
-		window.setTimeout(() => {
-			if (this.draftEl === el) el.querySelector("textarea")?.focus({ preventScroll: true });
-		}, 0);
+		if (passive) {
+			this.passiveDraft = true;
+			this.scroller.ownerDocument.addEventListener("selectionchange", this.checkDraftSelection);
+			el.addEventListener("mousedown", this.activateDraft, { once: true });
+			el.addEventListener("focusin", this.activateDraft, { once: true });
+		} else {
+			window.setTimeout(() => {
+				if (this.draftEl === el) el.querySelector("textarea")?.focus({ preventScroll: true });
+			}, 0);
+		}
 	}
 
 	private buildDraftEl(): HTMLElement {
@@ -360,6 +401,8 @@ class ReadingMargin {
 	}
 
 	private clearDraft(): void {
+		if (!this.draft) return;
+		this.activateDraft();
 		void this.draftSave?.flush();
 		this.draftSave = undefined;
 		// Unwrap the temp highlight spans, restoring the original text nodes.
@@ -371,6 +414,7 @@ class ReadingMargin {
 			parent.normalize();
 		});
 		this.draftAnchors = [];
+		this.draftRange = null;
 		this.draftEl?.remove();
 		this.draftEl = null;
 		this.draft = null;
@@ -543,6 +587,7 @@ export class ReadingMarginManager {
 		expected: string,
 		emptyAction: EmptySubmitAction,
 		targetHighlightId?: string,
+		passive = false,
 	): void {
 		const rv = view.containerEl.querySelector(".markdown-reading-view");
 		if (!isHtmlElement(rv)) return;
@@ -557,8 +602,13 @@ export class ReadingMarginManager {
 			this.margins.set(rv, margin);
 			void margin.refresh();
 		}
-		if (margin.hasDraftAt(from, to)) return;
-		margin.showDraft(from, to, range, expected, emptyAction, targetHighlightId);
+		margin.showDraft(from, to, range, expected, emptyAction, targetHighlightId, passive);
+	}
+
+	dismissPassiveDrafts(doc?: Document): void {
+		for (const [el, margin] of this.margins) {
+			if (!doc || el.ownerDocument === doc) margin.dismissPassiveDraft();
+		}
 	}
 
 	destroy(): void {

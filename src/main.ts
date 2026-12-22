@@ -20,7 +20,7 @@ import { commentField, refreshCommentColors } from "./editor/state";
 import { marginPlugin } from "./editor/margin";
 import { commentConfig } from "./editor/config";
 import { editorLayoutField } from "./editor/layout";
-import { draftField, setDraft } from "./editor/draft";
+import { activateDraft, clearDraft, draftField, setDraft } from "./editor/draft";
 import { addComment, insertCommentInFile } from "./editor/commands";
 import { findHighlightAtSelection } from "./editor/edits";
 import { findSectionRange, highlightPostProcessor, mapReadingSelection } from "./reading/highlight";
@@ -49,7 +49,6 @@ import { loadSettingsData, saveSettingsData } from "./settings-storage";
 import { isHtmlElement } from "./util/dom";
 import { CommentAutosave } from "./comment-autosave";
 import { generateId } from "./format/ids";
-import { SelectionAction } from "./ui/selection-action";
 
 type AuthorColorStateSnapshot = {
 	assignment: AuthorColorAssignment | undefined;
@@ -75,7 +74,7 @@ export default class DocCommentsPlugin extends Plugin {
 	/** True while the "All discussions" sidebar panel is mounted. */
 	private sidebarOpen = false;
 	private openingSidebar = false;
-	private selectionActions = new Map<Document, SelectionAction>();
+	private selectionWindows = new Set<Document>();
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -233,14 +232,8 @@ export default class DocCommentsPlugin extends Plugin {
 				this.app.workspace.on("window-open", (_workspace, win) => this.watchSelections(win.document)),
 			);
 			this.registerEvent(
-				this.app.workspace.on("window-close", (_workspace, win) => {
-					const doc = win.document;
-					this.selectionActions.get(doc)?.destroy();
-					this.selectionActions.delete(doc);
-				}),
+				this.app.workspace.on("window-close", (_workspace, win) => this.selectionWindows.delete(win.document)),
 			);
-			this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.hideSelectionActions()));
-			this.registerEvent(this.app.workspace.on("file-open", () => this.hideSelectionActions()));
 		}
 
 		this.registerEvent(
@@ -352,9 +345,8 @@ export default class DocCommentsPlugin extends Plugin {
 	}
 
 	private watchSelections(doc: Document): void {
-		const action = new SelectionAction(doc);
-		this.selectionActions.set(doc, action);
-		const showAction = (event: MouseEvent | KeyboardEvent): void => {
+		this.selectionWindows.add(doc);
+		const showComposer = (event: MouseEvent | KeyboardEvent): void => {
 			if (!this.settings.autoOpenComposer || !this.settings.showComments || event.defaultPrevented) return;
 			const target = event.target;
 			if (!isHtmlElement(target) || target.closest(".doc-comment-card, .markdown-embed, .internal-embed")) return;
@@ -362,53 +354,22 @@ export default class DocCommentsPlugin extends Plugin {
 			if (!content) return;
 			doc.defaultView?.requestAnimationFrame(() => {
 				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (!view?.file || !view.containerEl.contains(content) || this.selectionActions.get(doc) !== action)
+				if (!this.selectionWindows.has(doc) || !this.settings.autoOpenComposer || !this.settings.showComments)
 					return;
-				const file = view.file;
-				const mode = view.getMode();
-				const isCurrent = () =>
-					this.settings.autoOpenComposer &&
-					this.settings.showComments &&
-					view.file === file &&
-					view.getMode() === mode &&
-					view.containerEl.contains(content) &&
-					this.app.workspace.getActiveViewOfType(MarkdownView) === view;
-				if (mode === "preview") {
+				if (!view?.file || !view.containerEl.contains(content)) return;
+				if (view.getMode() === "preview") {
 					const selection = doc.getSelection();
-					if (!selection?.rangeCount || selection.isCollapsed || !selection.toString().trim()) return;
-					const range = selection.getRangeAt(0).cloneRange();
-					if (!content.contains(range.commonAncestorContainer)) return;
-					if (findSectionRange(range.startContainer)?.sourcePath !== file.path) return;
-					action.show({
-						rect: range.getBoundingClientRect(),
-						isCurrent: () =>
-							isCurrent() &&
-							selection.rangeCount > 0 &&
-							selection.getRangeAt(0).compareBoundaryPoints(Range.START_TO_START, range) === 0 &&
-							selection.getRangeAt(0).compareBoundaryPoints(Range.END_TO_END, range) === 0,
-						open: () => this.startAddCommentReading(view),
-					});
-					return;
-				}
-				const cm = editorView(view.editor);
-				if (!cm || cm.composing) return;
-				const { doc: text, selection } = cm.state;
-				const { from, to, head } = selection.main;
-				if (from === to || !text.sliceString(from, to).trim()) return;
-				const rect = cm.coordsAtPos(head, head === to ? -1 : 1);
-				if (!rect) return;
-				action.show({
-					rect,
-					isCurrent: () => isCurrent() && cm.state.doc === text && cm.state.selection.eq(selection),
-					open: () => this.startAddComment(view.editor),
-				});
+					if (selection?.rangeCount && content.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+						this.startAddCommentReading(view, true);
+					}
+				} else this.startAddComment(view.editor, true);
 			});
 		};
 		this.registerDomEvent(
 			doc,
 			"mouseup",
 			(event) => {
-				if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) showAction(event);
+				if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.altKey) showComposer(event);
 			},
 			true,
 		);
@@ -416,29 +377,39 @@ export default class DocCommentsPlugin extends Plugin {
 			doc,
 			"keyup",
 			(event) => {
-				if (event.key === "Shift" && !event.isComposing) showAction(event);
+				if (event.key === "Shift" && !event.isComposing) showComposer(event);
 			},
 			true,
 		);
+		this.registerDomEvent(doc, "keydown", (event) => {
+			if (event.key !== "Escape" || event.isComposing) return;
+			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+			const cm = view && editorView(view.editor);
+			if (cm?.dom.ownerDocument === doc && cm.state.field(draftField, false)?.passive) {
+				cm.dispatch({ effects: clearDraft.of(null) });
+			}
+			this.readingManager?.dismissPassiveDrafts(doc);
+		});
 	}
 
-	private hideSelectionActions(): void {
-		for (const action of this.selectionActions.values()) action.hide();
-	}
-
-	private startAddComment(editor: Editor): void {
+	private startAddComment(editor: Editor, passive = false): void {
 		const view = editorView(editor);
 		if (!view) {
-			new Notice("Couldn't access the editor.");
+			if (!passive) new Notice("Couldn't access the editor.");
 			return;
 		}
 		const { from, to, empty } = view.state.selection.main;
 		if (empty) {
-			new Notice("Select some text to comment on.");
+			if (!passive) new Notice("Select some text to comment on.");
 			return;
 		}
 		const currentDraft = view.state.field(draftField, false);
-		if (view.composing || (currentDraft?.from === from && currentDraft.to === to)) return;
+		if (view.composing || (passive && !view.state.sliceDoc(from, to).trim())) return;
+		if (currentDraft?.from === from && currentDraft.to === to) {
+			if (!passive && currentDraft.passive) view.dispatch({ effects: activateDraft.of(null) });
+			return;
+		}
+		if (passive && currentDraft && !currentDraft.passive) return;
 		const doc = view.state.doc.toString();
 		const targetHighlightId = findHighlightAtSelection(doc, from, to)?.id;
 		if (Platform.isMobile) {
@@ -470,34 +441,35 @@ export default class DocCommentsPlugin extends Plugin {
 			return;
 		}
 		// Show a draft composer card in the margin (Notion-style) instead of a modal.
-		view.dispatch({ effects: setDraft.of({ id: generateId(), from, to, targetHighlightId }) });
+		view.dispatch({ effects: setDraft.of({ id: generateId(), from, to, targetHighlightId, passive }) });
 	}
 
 	/** Reading view has no editor surface, so map the rendered selection back to
 	 *  source offsets (best-effort) and prompt for the comment text. */
-	private startAddCommentReading(view: MarkdownView): void {
+	private startAddCommentReading(view: MarkdownView, passive = false): void {
 		const selection = view.containerEl.ownerDocument.getSelection();
 		const selected = selection?.toString() ?? "";
 		if (!selection || selection.rangeCount === 0 || !selected.trim()) {
-			new Notice("Select some text to comment on.");
+			if (!passive) new Notice("Select some text to comment on.");
 			return;
 		}
 		const section = selection.anchorNode ? findSectionRange(selection.anchorNode) : null;
 		if (!section) {
-			new Notice("Couldn't locate that selection in the note.");
+			if (!passive) new Notice("Couldn't locate that selection in the note.");
 			return;
 		}
 		// The selection may sit inside an embed or a hover preview — a different
 		// file's rendered block. Its offsets are meaningless in the host file, so
 		// refuse rather than write markers into the host at the wrong place.
 		if (section.sourcePath !== view.file?.path) {
-			new Notice("Can only comment on this note's own text, not embedded content.");
+			if (!passive) new Notice("Can only comment on this note's own text, not embedded content.");
 			return;
 		}
 		const data = view.getViewData();
 		const sourceSelection = mapReadingSelection(selection, section, data);
 		if (!sourceSelection) {
-			new Notice("Couldn't map the selection to the Markdown — try selecting within one paragraph.");
+			if (!passive)
+				new Notice("Couldn't map the selection to the Markdown — try selecting within one paragraph.");
 			return;
 		}
 		const { from, to, expected } = sourceSelection;
@@ -528,6 +500,7 @@ export default class DocCommentsPlugin extends Plugin {
 			expected,
 			emptyAction,
 			targetHighlightId,
+			passive,
 		);
 	}
 
@@ -610,9 +583,16 @@ export default class DocCommentsPlugin extends Plugin {
 
 	/** Force open editors + reading views (+ the sidebar) to re-evaluate live config. */
 	refreshEditors(): void {
-		this.hideSelectionActions();
+		const dismiss = !this.settings.autoOpenComposer || !this.settings.showComments;
+		if (dismiss) this.readingManager?.dismissPassiveDrafts();
 		this.app.workspace.getLeavesOfType("markdown").forEach((leaf: WorkspaceLeaf) => {
-			editorViewFromLeaf(leaf)?.dispatch({ effects: refreshCommentColors.of(null) });
+			const cm = editorViewFromLeaf(leaf);
+			if (!cm) return;
+			const refresh = refreshCommentColors.of(null);
+			cm.dispatch({
+				effects:
+					dismiss && cm.state.field(draftField, false)?.passive ? [refresh, clearDraft.of(null)] : refresh,
+			});
 		});
 		this.scheduleReadingRefresh();
 		this.sidebarView()?.requestRefresh();
@@ -712,8 +692,7 @@ export default class DocCommentsPlugin extends Plugin {
 	}
 
 	onunload(): void {
-		for (const action of this.selectionActions.values()) action.destroy();
-		this.selectionActions.clear();
+		this.selectionWindows.clear();
 		// Drop pending color work rather than letting it fire against a torn-down
 		// plugin — on a reload, a late write would clobber the new instance's data.
 		// loadSettings and the vault scan reassign anything dropped here.

@@ -9,7 +9,7 @@ import { commentField } from "./state";
 import { setActiveTableComment, tableCellsForRanges, tableCommentAtPoint } from "./table-highlights";
 import { AnchorDamage, anchorDamage } from "./anchor-repair";
 import { commentConfig } from "./config";
-import { Draft, clearDraft, draftField } from "./draft";
+import { Draft, activateDraft, clearDraft, draftField } from "./draft";
 import { Card, CardCallbacks, CardView } from "../ui/card";
 import { cardSignature } from "../ui/card-format";
 import {
@@ -297,7 +297,13 @@ class MarginView implements PluginValue {
 			else card.el.addClass("dc-offscreen"); // orphaned (e.g. the commented code changed)
 		}
 
-		if (draft && this.draftEl) place(this.draftEl, draft.from, cells.get(DRAFT_ANCHOR));
+		if (draft && this.draftEl) {
+			const pos =
+				draft.passive && draft.from < this.view.viewport.from
+					? this.view.state.selection.main.head
+					: draft.from;
+			place(this.draftEl, pos, cells.get(DRAFT_ANCHOR));
+		}
 
 		const tops = stackTops(placements, CARD_GAP);
 		placements.forEach((p, i) => p.el.setCssStyles({ top: `${tops[i]}px` }));
@@ -318,6 +324,11 @@ class MarginView implements PluginValue {
 			this.draftEl = this.buildDraftEl();
 			this.container.appendChild(this.draftEl);
 			this.draftFocused = false;
+			this.draftEl.addEventListener("focusin", () => {
+				if (!this.view.state.field(draftField, false)?.passive) return;
+				this.draftFocused = true;
+				this.view.dispatch({ effects: activateDraft.of(null) });
+			});
 			// Click away from an empty draft dismisses it (Notion behavior).
 			this.draftOutside = (e: MouseEvent) => {
 				if (!this.draftEl || this.draftEl.contains(e.target as Node)) return;
@@ -329,7 +340,7 @@ class MarginView implements PluginValue {
 			this.view.dom.ownerDocument.addEventListener("mousedown", this.draftOutside, true);
 		}
 		if (draft && this.draftEl) this.setDraftEmptyAction?.(this.emptyAction(draft));
-		if (draft && this.draftEl && !this.draftFocused) {
+		if (draft && !draft.passive && this.draftEl && !this.draftFocused) {
 			this.draftFocused = true;
 			const el = this.draftEl;
 			window.setTimeout(() => {
